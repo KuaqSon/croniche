@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/KuaqSon/croniche/apps/croniche/internal/schedule"
 )
@@ -24,7 +25,10 @@ const (
 	maxJobBytes     = 2 << 20 // command, workdir and environment together; the runner caps the encoded request
 )
 
-const jobTooLarge = "command, working directory, environment and variables must total at most 2 MiB"
+const (
+	notUTF8     = "must be valid UTF-8" // JSON would silently change anything else on its way to the runner
+	jobTooLarge = "command, working directory, environment and variables must total at most 2 MiB"
+)
 
 var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
@@ -62,6 +66,8 @@ func normalizeJob(in *JobInput) error {
 	switch {
 	case in.Name == "":
 		return invalid("name", "is required")
+	case !utf8.ValidString(in.Name):
+		return invalid("name", notUTF8)
 	case schedule.Validate("* * * * *", in.Timezone) != nil:
 		return invalid("timezone", "is not a valid time zone")
 	case schedule.Validate(in.Schedule, in.Timezone) != nil:
@@ -72,6 +78,10 @@ func normalizeJob(in *JobInput) error {
 		return invalid("command", "must be at most 100 KiB")
 	case strings.ContainsRune(in.Command, 0):
 		return invalid("command", "must not contain NUL bytes")
+	case !utf8.ValidString(in.Command):
+		return invalid("command", notUTF8)
+	case !utf8.ValidString(in.Workdir):
+		return invalid("workdir", notUTF8)
 	case in.Workdir != "" && !filepath.IsAbs(in.Workdir):
 		return invalid("workdir", "must be an absolute path")
 	case in.TimeoutSec < 1 || in.TimeoutSec > maxTimeoutSec:
@@ -83,6 +93,9 @@ func normalizeJob(in *JobInput) error {
 		}
 		if strings.ContainsRune(v, 0) {
 			return invalid("env", "value of "+k+" must not contain NUL bytes")
+		}
+		if !utf8.ValidString(v) {
+			return invalid("env", "value of "+k+" "+notUTF8)
 		}
 		if len(v) > maxValueBytes {
 			return invalid("env", "value of "+k+" must be at most 64 KiB")

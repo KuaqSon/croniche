@@ -88,6 +88,10 @@ func TestJobValidation(t *testing.T) {
 		{"env value max", func(i *JobInput) { i.Env = map[string]string{"A": strings.Repeat("a", 64*1024)} }, "", true},
 		{"env total too big", func(i *JobInput) { i.Env = bigEnv(33) }, "env", false},
 		{"huge workdir", func(i *JobInput) { i.Workdir = "/" + strings.Repeat("a", maxJobBytes) }, "env", false},
+		{"invalid utf-8 name", func(i *JobInput) { i.Name = "a\xff" }, "name", false},
+		{"invalid utf-8 command", func(i *JobInput) { i.Command = "echo \xff" }, "command", false},
+		{"invalid utf-8 workdir", func(i *JobInput) { i.Workdir = "/a\xff" }, "workdir", false},
+		{"invalid utf-8 env", func(i *JobInput) { i.Env = map[string]string{"A": "a\xff"} }, "env", false},
 		{"missing variable", func(i *JobInput) { i.VariableIDs = []int64{999} }, "variable_ids", false},
 	}
 	for i, c := range cases {

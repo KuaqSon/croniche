@@ -25,6 +25,8 @@ func TestVariableValidation(t *testing.T) {
 		{"too big", VariableInput{Name: "B", Kind: "plain", Value: str(strings.Repeat("a", 64*1024+1))}, "value"},
 		{"short secret", VariableInput{Name: "B", Kind: "secret", Value: str("abc")}, "value"},
 		{"short secret trimmed", VariableInput{Name: "B", Kind: "secret", Value: str("abc\n")}, "value"},
+		{"invalid utf-8 value", VariableInput{Name: "B", Kind: "secret", Value: str("pass\xffword")}, "value"},
+		{"invalid utf-8 description", VariableInput{Name: "B", Kind: "plain", Description: "a\xff", Value: str("x")}, "description"},
 		{"missing value", VariableInput{Name: "B", Kind: "plain"}, "value"},
 	}
 	for _, c := range cases {

@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -40,6 +41,9 @@ func validateValue(kind, v string) error {
 	if strings.ContainsRune(v, 0) {
 		return invalid("value", "must not contain NUL bytes")
 	}
+	if !utf8.ValidString(v) {
+		return invalid("value", notUTF8)
+	}
 	if len(v) > maxValueBytes {
 		return invalid("value", "must be at most 64 KiB")
 	}
@@ -55,6 +59,9 @@ func validateVariable(in VariableInput) error {
 	}
 	if in.Kind != "plain" && in.Kind != "secret" {
 		return invalid("kind", "must be plain or secret")
+	}
+	if !utf8.ValidString(in.Description) {
+		return invalid("description", notUTF8)
 	}
 	return nil
 }
