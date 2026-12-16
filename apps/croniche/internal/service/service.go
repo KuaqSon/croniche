@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"io"
+	"sync"
 	"time"
 
 	"github.com/KuaqSon/croniche/apps/croniche/internal/runner"
@@ -30,6 +31,9 @@ type Service struct {
 	box    *secret.Box
 	runner Runner
 	now    func() time.Time
+
+	jobMu sync.Mutex // held across a job write's commit and its scheduler notification
+	sched Scheduler
 }
 
 func New(c Config) *Service {

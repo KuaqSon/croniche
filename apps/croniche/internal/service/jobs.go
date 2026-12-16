@@ -1,0 +1,411 @@
+package service
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/KuaqSon/croniche/apps/croniche/internal/schedule"
+)
+
+const (
+	maxCommandBytes = 100 * 1024 // Linux caps a single argument at 128 KiB
+	maxTimeoutSec   = 7 * 24 * 3600
+)
+
+var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+type JobInput struct {
+	Name, Schedule, Timezone, Command, Workdir string
+	Env                                        map[string]string
+	TimeoutSec                                 int
+	Enabled                                    bool
+	VariableIDs                                []int64
+}
+
+type Job struct {
+	ID int64
+	JobInput
+	LastScheduledAt, CreatedAt, UpdatedAt time.Time
+}
+
+// Scheduler is told about committed job changes. Sync on a disabled job removes it.
+type Scheduler interface {
+	Sync(Job) error
+	Remove(id int64)
+}
+
+// SetScheduler is called once at startup; nil is allowed in tests.
+func (s *Service) SetScheduler(sc Scheduler) {
+	s.jobMu.Lock()
+	defer s.jobMu.Unlock()
+	s.sched = sc
+}
+
+// normalizeJob trims and normalizes in place, then validates everything that needs no database.
+func normalizeJob(in *JobInput) error {
+	in.Name, in.Schedule = strings.TrimSpace(in.Name), strings.TrimSpace(in.Schedule)
+	in.Command = strings.ReplaceAll(in.Command, "\r\n", "\n")
+	switch {
+	case in.Name == "":
+		return invalid("name", "is required")
+	case schedule.Validate("* * * * *", in.Timezone) != nil:
+		return invalid("timezone", "is not a valid time zone")
+	case schedule.Validate(in.Schedule, in.Timezone) != nil:
+		return invalid("schedule", "is not a supported cron schedule")
+	case strings.TrimSpace(in.Command) == "":
+		return invalid("command", "is required")
+	case len(in.Command) > maxCommandBytes:
+		return invalid("command", "must be at most 100 KiB")
+	case strings.ContainsRune(in.Command, 0):
+		return invalid("command", "must not contain NUL bytes")
+	case in.Workdir != "" && !filepath.IsAbs(in.Workdir):
+		return invalid("workdir", "must be an absolute path")
+	case in.TimeoutSec < 1 || in.TimeoutSec > maxTimeoutSec:
+		return invalid("timeout_sec", "must be between 1 and 604800")
+	}
+	for k, v := range in.Env {
+		if !envName.MatchString(k) {
+			return invalid("env", "invalid variable name "+k)
+		}
+		if strings.ContainsRune(v, 0) {
+			return invalid("env", "value of "+k+" must not contain NUL bytes")
+		}
+	}
+	if in.Env == nil {
+		in.Env = map[string]string{}
+	}
+	in.VariableIDs = slices.Clone(in.VariableIDs)
+	slices.Sort(in.VariableIDs)
+	in.VariableIDs = slices.Compact(in.VariableIDs)
+	if in.VariableIDs == nil {
+		in.VariableIDs = []int64{}
+	}
+	return nil
+}
+
+func jobNameTaken(tx *sql.Tx, name string, exceptID int64) (bool, error) {
+	var n int
+	err := tx.QueryRow(`SELECT COUNT(*) FROM jobs WHERE name=? AND id<>?`, name, exceptID).Scan(&n)
+	return n > 0, err
+}
+
+func checkVariables(tx *sql.Tx, ids []int64) error {
+	for _, id := range ids {
+		var n int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM variables WHERE id=?`, id).Scan(&n); err != nil {
+			return err
+		}
+		if n == 0 {
+			return invalid("variable_ids", fmt.Sprintf("variable %d does not exist", id))
+		}
+	}
+	return nil
+}
+
+func setJobVariables(tx *sql.Tx, id int64, ids []int64) error {
+	if _, err := tx.Exec(`DELETE FROM job_variables WHERE job_id=?`, id); err != nil {
+		return err
+	}
+	for _, v := range ids {
+		if _, err := tx.Exec(`INSERT INTO job_variables(job_id,variable_id) VALUES(?,?)`, id, v); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+const jobCols = `id,name,schedule,timezone,command,workdir,env,timeout_sec,enabled,last_scheduled_at,created_at,updated_at`
+
+type scanner interface{ Scan(...any) error }
+
+func scanJob(r scanner) (Job, error) {
+	var j Job
+	var env string
+	var en, last, c, u int64
+	if err := r.Scan(&j.ID, &j.Name, &j.Schedule, &j.Timezone, &j.Command, &j.Workdir, &env, &j.TimeoutSec, &en, &last, &c, &u); err != nil {
+		return j, err
+	}
+	if err := json.Unmarshal([]byte(env), &j.Env); err != nil {
+		return j, err
+	}
+	if j.Env == nil {
+		j.Env = map[string]string{}
+	}
+	j.Enabled = en != 0
+	j.LastScheduledAt, j.CreatedAt, j.UpdatedAt = fromMS(last), fromMS(c), fromMS(u)
+	j.VariableIDs = []int64{}
+	return j, nil
+}
+
+func loadJob(tx *sql.Tx, id int64) (Job, error) {
+	j, err := scanJob(tx.QueryRow(`SELECT `+jobCols+` FROM jobs WHERE id=?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return j, ErrNotFound
+	}
+	if err != nil {
+		return j, err
+	}
+	rows, err := tx.Query(`SELECT variable_id FROM job_variables WHERE job_id=? ORDER BY variable_id`, id)
+	if err != nil {
+		return j, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var v int64
+		if err := rows.Scan(&v); err != nil {
+			return j, err
+		}
+		j.VariableIDs = append(j.VariableIDs, v)
+	}
+	return j, rows.Err()
+}
+
+func jobAudit(j Job) map[string]any {
+	return map[string]any{"id": j.ID, "name": j.Name, "schedule": j.Schedule, "timezone": j.Timezone,
+		"command": j.Command, "workdir": j.Workdir, "env": j.Env, "timeout_sec": j.TimeoutSec,
+		"enabled": j.Enabled, "variable_ids": j.VariableIDs}
+}
+
+func jobTarget(id int64) string { return fmt.Sprintf("job:%d", id) }
+
+// nextUpdatedAt is strictly greater than the previous value, even if the clock stood still or went back.
+func (s *Service) nextUpdatedAt(prev time.Time) int64 {
+	return max(ms(s.now()), ms(prev)+1)
+}
+
+// notify tells the scheduler about committed jobs; the caller holds jobMu.
+func (s *Service) notify(jobs ...Job) error {
+	if s.sched == nil {
+		return nil
+	}
+	var errs []error
+	for _, j := range jobs {
+		if err := s.sched.Sync(j); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if err := errors.Join(errs...); err != nil {
+		return fmt.Errorf("job saved but not scheduled: %w", err)
+	}
+	return nil
+}
+
+func (s *Service) CreateJob(ctx context.Context, a Actor, in JobInput) (Job, error) {
+	if err := normalizeJob(&in); err != nil {
+		return Job{}, err
+	}
+	s.jobMu.Lock()
+	defer s.jobMu.Unlock()
+	var out Job
+	err := s.inTx(ctx, func(tx *sql.Tx) error {
+		if taken, err := jobNameTaken(tx, in.Name, 0); err != nil {
+			return err
+		} else if taken {
+			return invalid("name", "already exists")
+		}
+		if err := checkVariables(tx, in.VariableIDs); err != nil {
+			return err
+		}
+		env, err := json.Marshal(in.Env)
+		if err != nil {
+			return err
+		}
+		now := ms(s.now())
+		res, err := tx.Exec(`INSERT INTO jobs(name,schedule,timezone,command,workdir,env,timeout_sec,enabled,last_scheduled_at,created_at,updated_at)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?)`, in.Name, in.Schedule, in.Timezone, in.Command, in.Workdir, string(env),
+			in.TimeoutSec, in.Enabled, now, now, now)
+		if err != nil {
+			return err
+		}
+		id, err := res.LastInsertId()
+		if err != nil {
+			return err
+		}
+		if err := setJobVariables(tx, id, in.VariableIDs); err != nil {
+			return err
+		}
+		if out, err = loadJob(tx, id); err != nil {
+			return err
+		}
+		return s.audit(tx, a, "job.create", jobTarget(id), nil, jobAudit(out))
+	})
+	if err != nil {
+		return Job{}, err
+	}
+	return out, s.notify(out)
+}
+
+func (s *Service) UpdateJob(ctx context.Context, a Actor, id int64, in JobInput) (Job, error) {
+	if err := normalizeJob(&in); err != nil {
+		return Job{}, err
+	}
+	s.jobMu.Lock()
+	defer s.jobMu.Unlock()
+	var out Job
+	err := s.inTx(ctx, func(tx *sql.Tx) error {
+		old, err := loadJob(tx, id)
+		if err != nil {
+			return err
+		}
+		if taken, err := jobNameTaken(tx, in.Name, id); err != nil {
+			return err
+		} else if taken {
+			return invalid("name", "already exists")
+		}
+		if err := checkVariables(tx, in.VariableIDs); err != nil {
+			return err
+		}
+		env, err := json.Marshal(in.Env)
+		if err != nil {
+			return err
+		}
+		last := ms(old.LastScheduledAt)
+		if in.Schedule != old.Schedule || in.Timezone != old.Timezone || (in.Enabled && !old.Enabled) {
+			last = ms(s.now())
+		}
+		if _, err := tx.Exec(`UPDATE jobs SET name=?,schedule=?,timezone=?,command=?,workdir=?,env=?,timeout_sec=?,enabled=?,last_scheduled_at=?,updated_at=? WHERE id=?`,
+			in.Name, in.Schedule, in.Timezone, in.Command, in.Workdir, string(env), in.TimeoutSec, in.Enabled, last,
+			s.nextUpdatedAt(old.UpdatedAt), id); err != nil {
+			return err
+		}
+		if err := setJobVariables(tx, id, in.VariableIDs); err != nil {
+			return err
+		}
+		if out, err = loadJob(tx, id); err != nil {
+			return err
+		}
+		return s.audit(tx, a, "job.update", jobTarget(id), jobAudit(old), jobAudit(out))
+	})
+	if err != nil {
+		return Job{}, err
+	}
+	return out, s.notify(out)
+}
+
+func (s *Service) DeleteJob(ctx context.Context, a Actor, id int64) error {
+	s.jobMu.Lock()
+	defer s.jobMu.Unlock()
+	err := s.inTx(ctx, func(tx *sql.Tx) error {
+		old, err := loadJob(tx, id)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM jobs WHERE id=?`, id); err != nil {
+			return err
+		}
+		return s.audit(tx, a, "job.delete", jobTarget(id), jobAudit(old), nil)
+	})
+	if err == nil && s.sched != nil {
+		s.sched.Remove(id)
+	}
+	return err
+}
+
+// SetEnabled changes all jobs in one transaction; jobs already in the requested state are left alone.
+func (s *Service) SetEnabled(ctx context.Context, a Actor, ids []int64, enabled bool) error {
+	ids = slices.Clone(ids)
+	slices.Sort(ids)
+	ids = slices.Compact(ids)
+	action := "job.disable"
+	if enabled {
+		action = "job.enable"
+	}
+	s.jobMu.Lock()
+	defer s.jobMu.Unlock()
+	var changed []Job
+	err := s.inTx(ctx, func(tx *sql.Tx) error {
+		for _, id := range ids {
+			old, err := loadJob(tx, id)
+			if err != nil {
+				return err
+			}
+			if old.Enabled == enabled {
+				continue
+			}
+			last := ms(old.LastScheduledAt)
+			if enabled {
+				last = ms(s.now())
+			}
+			if _, err := tx.Exec(`UPDATE jobs SET enabled=?,last_scheduled_at=?,updated_at=? WHERE id=?`,
+				enabled, last, s.nextUpdatedAt(old.UpdatedAt), id); err != nil {
+				return err
+			}
+			j, err := loadJob(tx, id)
+			if err != nil {
+				return err
+			}
+			if err := s.audit(tx, a, action, jobTarget(id), jobAudit(old), jobAudit(j)); err != nil {
+				return err
+			}
+			changed = append(changed, j)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	return s.notify(changed...)
+}
+
+func (s *Service) GetJob(ctx context.Context, id int64) (Job, error) {
+	var out Job
+	err := s.inTx(ctx, func(tx *sql.Tx) (err error) {
+		out, err = loadJob(tx, id)
+		return
+	})
+	return out, err
+}
+
+// ListJobs returns jobs ordered by name; limit <= 0 means no limit.
+func (s *Service) ListJobs(ctx context.Context, limit, offset int) ([]Job, error) {
+	jobs := []Job{}
+	err := s.inTx(ctx, func(tx *sql.Tx) error {
+		if limit <= 0 {
+			limit = -1
+		}
+		page := ` FROM jobs ORDER BY name LIMIT ? OFFSET ?`
+		rows, err := tx.Query(`SELECT `+jobCols+page, limit, offset)
+		if err != nil {
+			return err
+		}
+		byID := map[int64]int{}
+		for rows.Next() {
+			j, err := scanJob(rows)
+			if err != nil {
+				rows.Close()
+				return err
+			}
+			byID[j.ID] = len(jobs)
+			jobs = append(jobs, j)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		// one query for the whole page; the connection is free again here
+		vrows, err := tx.Query(`SELECT job_id,variable_id FROM job_variables
+			WHERE job_id IN (SELECT id`+page+`) ORDER BY variable_id`, limit, offset)
+		if err != nil {
+			return err
+		}
+		defer vrows.Close()
+		for vrows.Next() {
+			var jid, vid int64
+			if err := vrows.Scan(&jid, &vid); err != nil {
+				return err
+			}
+			j := &jobs[byID[jid]]
+			j.VariableIDs = append(j.VariableIDs, vid)
+		}
+		return vrows.Err()
+	})
+	return jobs, err
+}

@@ -1,0 +1,309 @@
+package service
+
+import (
+	"errors"
+	"fmt"
+	"reflect"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+type fakeSched struct {
+	mu    sync.Mutex
+	calls []string
+	err   error
+}
+
+func (f *fakeSched) Sync(j Job) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, fmt.Sprintf("sync:%d:%s", j.ID, j.Schedule))
+	return f.err
+}
+
+func (f *fakeSched) Remove(id int64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, fmt.Sprintf("remove:%d", id))
+}
+
+func goodJob(name string) JobInput {
+	return JobInput{Name: name, Schedule: "*/5 * * * *", Timezone: "UTC", Command: "echo hi", TimeoutSec: 60, Enabled: true}
+}
+
+func mustJob(t *testing.T, s *Service, name string) Job {
+	t.Helper()
+	j, err := s.CreateJob(ctx, actor, goodJob(name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return j
+}
+
+func auditCount(t *testing.T, s *Service, action string) int {
+	t.Helper()
+	var n int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM audit_log WHERE action=?`, action).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+func TestJobValidation(t *testing.T) {
+	s := newTestService(t)
+	mustJob(t, s, "taken")
+	cases := []struct {
+		name   string
+		mod    func(*JobInput)
+		field  string
+		accept bool
+	}{
+		{"empty name", func(i *JobInput) { i.Name = "  " }, "name", false},
+		{"duplicate name", func(i *JobInput) { i.Name = "taken" }, "name", false},
+		{"bad schedule", func(i *JobInput) { i.Schedule = "nope" }, "schedule", false},
+		{"bad timezone", func(i *JobInput) { i.Timezone = "Mars/Base" }, "timezone", false},
+		{"empty command", func(i *JobInput) { i.Command = " \n" }, "command", false},
+		{"huge command", func(i *JobInput) { i.Command = strings.Repeat("a", 100*1024+1) }, "command", false},
+		{"max command", func(i *JobInput) { i.Command = strings.Repeat("a", 100*1024) }, "", true},
+		{"relative workdir", func(i *JobInput) { i.Workdir = "tmp" }, "workdir", false},
+		{"absolute workdir", func(i *JobInput) { i.Workdir = "/tmp" }, "", true},
+		{"timeout 0", func(i *JobInput) { i.TimeoutSec = 0 }, "timeout_sec", false},
+		{"timeout max+1", func(i *JobInput) { i.TimeoutSec = 604801 }, "timeout_sec", false},
+		{"timeout max", func(i *JobInput) { i.TimeoutSec = 604800 }, "", true},
+		{"env name", func(i *JobInput) { i.Env = map[string]string{"A-B": "x"} }, "env", false},
+		{"nul command", func(i *JobInput) { i.Command = "a\x00b" }, "command", false},
+		{"nul env", func(i *JobInput) { i.Env = map[string]string{"A": "a\x00"} }, "env", false},
+		{"missing variable", func(i *JobInput) { i.VariableIDs = []int64{999} }, "variable_ids", false},
+	}
+	for i, c := range cases {
+		in := goodJob(fmt.Sprintf("job%d", i))
+		c.mod(&in)
+		_, err := s.CreateJob(ctx, actor, in)
+		var ve *ValidationError
+		if c.accept {
+			if err != nil {
+				t.Errorf("%s: want accepted, got %v", c.name, err)
+			}
+		} else if !errors.As(err, &ve) || ve.Field != c.field {
+			t.Errorf("%s: want ValidationError on %q, got %v", c.name, c.field, err)
+		}
+	}
+	// rename onto an existing name
+	j := mustJob(t, s, "other")
+	in := goodJob("taken")
+	var ve *ValidationError
+	if _, err := s.UpdateJob(ctx, actor, j.ID, in); !errors.As(err, &ve) || ve.Field != "name" {
+		t.Errorf("rename to duplicate: got %v", err)
+	}
+	// trimming, empty values non-nil, sorted variable ids
+	v1, _ := s.CreateVariable(ctx, actor, VariableInput{Name: "A", Kind: "plain", Value: str("1")})
+	v2, _ := s.CreateVariable(ctx, actor, VariableInput{Name: "B", Kind: "plain", Value: str("2")})
+	in = goodJob("  trimmed ")
+	in.Schedule = " @daily "
+	in.VariableIDs = []int64{v2.ID, v1.ID, v2.ID}
+	got, err := s.CreateJob(ctx, actor, in)
+	if err != nil || got.Name != "trimmed" || got.Schedule != "@daily" || !reflect.DeepEqual(got.VariableIDs, []int64{v1.ID, v2.ID}) {
+		t.Fatalf("trim/sort: %+v %v", got, err)
+	}
+	if j.Env == nil || j.VariableIDs == nil {
+		t.Fatalf("empty Env/VariableIDs must be non-nil: %+v", j)
+	}
+}
+
+func TestCommandNormalizesCRLF(t *testing.T) {
+	s := newTestService(t)
+	in := goodJob("crlf")
+	in.Command = "echo a\r\necho b\r\n"
+	j, err := s.CreateJob(ctx, actor, in)
+	if err != nil || j.Command != "echo a\necho b\n" {
+		t.Fatalf("%q %v", j.Command, err)
+	}
+	g, _ := s.GetJob(ctx, j.ID)
+	if g.Command != "echo a\necho b\n" {
+		t.Fatalf("stored %q", g.Command)
+	}
+}
+
+func TestJobAudit(t *testing.T) {
+	s := newTestService(t)
+	a, b, c := mustJob(t, s, "a"), mustJob(t, s, "b"), mustJob(t, s, "c")
+	in := goodJob("a2")
+	if _, err := s.UpdateJob(ctx, actor, a.ID, in); err != nil {
+		t.Fatal(err)
+	}
+	log := allAudit(t, s)
+	if !strings.Contains(log, `job.update|job:1|{"command":"echo hi","enabled":true,"env":{},"id":1,"name":"a"`) ||
+		!strings.Contains(log, `"name":"a2"`) {
+		t.Fatalf("update audit lacks before/after:\n%s", log)
+	}
+	if err := s.DeleteJob(ctx, actor, c.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetEnabled(ctx, actor, []int64{a.ID, b.ID, b.ID}, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetEnabled(ctx, actor, []int64{a.ID, b.ID}, true); err != nil {
+		t.Fatal(err)
+	}
+	for action, want := range map[string]int{"job.create": 3, "job.update": 1, "job.delete": 1, "job.disable": 2, "job.enable": 2} {
+		if got := auditCount(t, s, action); got != want {
+			t.Errorf("%s: want %d got %d", action, want, got)
+		}
+	}
+	// a missing ID changes nothing
+	before := auditCount(t, s, "job.disable")
+	if err := s.SetEnabled(ctx, actor, []int64{a.ID, 999}, false); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("want ErrNotFound, got %v", err)
+	}
+	if g, _ := s.GetJob(ctx, a.ID); !g.Enabled || auditCount(t, s, "job.disable") != before {
+		t.Fatal("failed SetEnabled must change nothing")
+	}
+	// no-op: already in requested state
+	if err := s.SetEnabled(ctx, actor, []int64{a.ID}, true); err != nil || auditCount(t, s, "job.enable") != 2 {
+		t.Fatalf("no-op SetEnabled must not audit: %v", err)
+	}
+}
+
+func TestUpdatedAtAlwaysAdvances(t *testing.T) {
+	s := newTestService(t)
+	j := mustJob(t, s, "a")
+	prev := j.UpdatedAt
+	for i := 0; i < 2; i++ {
+		u, err := s.UpdateJob(ctx, actor, j.ID, goodJob("a"))
+		if err != nil || !u.UpdatedAt.After(prev) {
+			t.Fatalf("update %d: %v -> %v (%v)", i, prev, u.UpdatedAt, err)
+		}
+		prev = u.UpdatedAt
+	}
+	earlier := s.now().Add(-time.Hour)
+	s.now = func() time.Time { return earlier }
+	u, err := s.UpdateJob(ctx, actor, j.ID, goodJob("a"))
+	if err != nil || !u.UpdatedAt.After(prev) {
+		t.Fatalf("clock going back: %v -> %v (%v)", prev, u.UpdatedAt, err)
+	}
+	prev = u.UpdatedAt
+	if err := s.SetEnabled(ctx, actor, []int64{j.ID}, false); err != nil {
+		t.Fatal(err)
+	}
+	if g, _ := s.GetJob(ctx, j.ID); !g.UpdatedAt.After(prev) {
+		t.Fatal("SetEnabled must advance UpdatedAt")
+	}
+}
+
+func TestLastScheduledAtReset(t *testing.T) {
+	s := newTestService(t)
+	t0 := s.now()
+	clock := t0
+	s.now = func() time.Time { return clock }
+	tick := func() time.Time { clock = clock.Add(time.Minute); return clock }
+
+	j := mustJob(t, s, "a")
+	if !j.LastScheduledAt.Equal(t0) {
+		t.Fatalf("create: %v", j.LastScheduledAt)
+	}
+	in := goodJob("renamed")
+	tick()
+	if u, _ := s.UpdateJob(ctx, actor, j.ID, in); !u.LastScheduledAt.Equal(t0) {
+		t.Fatalf("rename must not reset: %v", u.LastScheduledAt)
+	}
+	in.Schedule = "@hourly"
+	now := tick()
+	if u, _ := s.UpdateJob(ctx, actor, j.ID, in); !u.LastScheduledAt.Equal(now) {
+		t.Fatalf("schedule change must reset: %v", u.LastScheduledAt)
+	}
+	in.Timezone = "Asia/Tokyo"
+	now = tick()
+	if u, _ := s.UpdateJob(ctx, actor, j.ID, in); !u.LastScheduledAt.Equal(now) {
+		t.Fatalf("timezone change must reset: %v", u.LastScheduledAt)
+	}
+	in.Enabled = false
+	tick()
+	last := now
+	if u, _ := s.UpdateJob(ctx, actor, j.ID, in); !u.LastScheduledAt.Equal(last) {
+		t.Fatalf("disabling must not reset: %v", u.LastScheduledAt)
+	}
+	in.Enabled = true
+	now = tick()
+	if u, _ := s.UpdateJob(ctx, actor, j.ID, in); !u.LastScheduledAt.Equal(now) {
+		t.Fatalf("re-enable via update must reset: %v", u.LastScheduledAt)
+	}
+	// SetEnabled: no-op keeps, real transition resets
+	tick()
+	if err := s.SetEnabled(ctx, actor, []int64{j.ID}, true); err != nil {
+		t.Fatal(err)
+	}
+	if g, _ := s.GetJob(ctx, j.ID); !g.LastScheduledAt.Equal(now) {
+		t.Fatalf("no-op SetEnabled must not reset: %v", g.LastScheduledAt)
+	}
+	s.SetEnabled(ctx, actor, []int64{j.ID}, false)
+	now = tick()
+	s.SetEnabled(ctx, actor, []int64{j.ID}, true)
+	if g, _ := s.GetJob(ctx, j.ID); !g.LastScheduledAt.Equal(now) {
+		t.Fatalf("re-enable must reset: %v", g.LastScheduledAt)
+	}
+}
+
+func TestSchedulerNotified(t *testing.T) {
+	s := newTestService(t)
+	f := &fakeSched{}
+	s.SetScheduler(f)
+	take := func() []string { c := f.calls; f.calls = nil; return c }
+
+	a := mustJob(t, s, "a")
+	b := mustJob(t, s, "b")
+	if got := take(); !reflect.DeepEqual(got, []string{"sync:1:*/5 * * * *", "sync:2:*/5 * * * *"}) {
+		t.Fatalf("create: %v", got)
+	}
+	// failures notify nothing
+	s.CreateJob(ctx, actor, goodJob("a"))
+	s.UpdateJob(ctx, actor, a.ID, JobInput{})
+	s.SetEnabled(ctx, actor, []int64{a.ID, 999}, false)
+	s.DeleteJob(ctx, actor, 999)
+	if got := take(); len(got) != 0 {
+		t.Fatalf("failed ops notified: %v", got)
+	}
+	// notification happens after commit: the job is already readable by the scheduler
+	if _, err := s.UpdateJob(ctx, actor, a.ID, goodJob("a")); err != nil {
+		t.Fatal(err)
+	}
+	s.SetEnabled(ctx, actor, []int64{a.ID, b.ID, b.ID}, false)
+	s.SetEnabled(ctx, actor, []int64{a.ID, b.ID}, false) // no-op
+	s.DeleteJob(ctx, actor, a.ID)
+	want := []string{"sync:1:*/5 * * * *", "sync:1:*/5 * * * *", "sync:2:*/5 * * * *", "remove:1"}
+	if got := take(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v want %v", got, want)
+	}
+	// Sync failure after commit is reported, not swallowed
+	f.err = errors.New("boom")
+	j, err := s.CreateJob(ctx, actor, goodJob("c"))
+	if err == nil || !strings.Contains(err.Error(), "saved but not scheduled") {
+		t.Fatalf("want saved-but-not-scheduled error, got %v", err)
+	}
+	if _, gerr := s.GetJob(ctx, j.ID); gerr != nil {
+		t.Fatalf("job must be saved: %v", gerr)
+	}
+}
+
+func TestListJobs(t *testing.T) {
+	s := newTestService(t)
+	v, _ := s.CreateVariable(ctx, actor, VariableInput{Name: "A", Kind: "plain", Value: str("1")})
+	in := goodJob("zeta")
+	in.VariableIDs = []int64{v.ID}
+	s.CreateJob(ctx, actor, in)
+	mustJob(t, s, "alpha")
+	mustJob(t, s, "mid")
+	all, err := s.ListJobs(ctx, 10, 0)
+	if err != nil || len(all) != 3 || all[0].Name != "alpha" || all[2].Name != "zeta" ||
+		!reflect.DeepEqual(all[2].VariableIDs, []int64{v.ID}) || all[0].VariableIDs == nil {
+		t.Fatalf("%+v %v", all, err)
+	}
+	page, _ := s.ListJobs(ctx, 1, 1)
+	if len(page) != 1 || page[0].Name != "mid" {
+		t.Fatalf("page: %+v", page)
+	}
+	if _, err := s.GetJob(ctx, 99); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("want ErrNotFound, got %v", err)
+	}
+}
