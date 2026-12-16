@@ -1,0 +1,109 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="340" viewBox="0 0 1200 340" role="img" aria-label="vibe-template: one workspace, every agent, same rules">
+  <defs>
+    <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <path d="M24 0H0V24" fill="none" stroke="#18212D" stroke-width="1"/>
+    </pattern>
+    <pattern id="gridMajor" width="120" height="120" patternUnits="userSpaceOnUse">
+      <path d="M120 0H0V120" fill="none" stroke="#223044" stroke-width="1"/>
+    </pattern>
+    <pattern id="ticks" width="24" height="10" patternUnits="userSpaceOnUse">
+      <path d="M0 0V5" stroke="#3A4A60" stroke-width="1"/>
+    </pattern>
+    <pattern id="ticksMajor" width="120" height="10" patternUnits="userSpaceOnUse">
+      <path d="M0 0V10" stroke="#5A6F8C" stroke-width="1"/>
+    </pattern>
+    <filter id="glow" x="-200%" y="-200%" width="500%" height="500%">
+      <feGaussianBlur stdDeviation="3" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <style>
+      .mono { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; }
+      .trace { fill: none; stroke: #2E3B4F; stroke-width: 2; }
+      .flow { fill: none; stroke: #D97757; stroke-width: 2; stroke-dasharray: 6 14; animation: flow 1.6s linear infinite; }
+      @keyframes flow { to { stroke-dashoffset: -40; } }
+      .blink { animation: blink 1.1s steps(1) infinite; }
+      @keyframes blink { 50% { opacity: 0; } }
+    </style>
+  </defs>
+
+  <!-- board -->
+  <rect width="1200" height="340" rx="16" fill="#0B0F14"/>
+  <rect width="1200" height="340" rx="16" fill="url(#grid)"/>
+  <rect width="1200" height="340" rx="16" fill="url(#gridMajor)"/>
+  <rect x="0.5" y="0.5" width="1199" height="339" rx="15.5" fill="none" stroke="#263244"/>
+
+  <!-- rulers -->
+  <rect x="24" y="12" width="1152" height="10" fill="url(#ticks)"/>
+  <rect x="24" y="12" width="1152" height="10" fill="url(#ticksMajor)"/>
+  <g class="mono" font-size="9" fill="#4A5D78">
+    <text x="27" y="34">0</text><text x="147" y="34">120</text><text x="267" y="34">240</text><text x="387" y="34">360</text><text x="507" y="34">480</text><text x="627" y="34">600</text><text x="747" y="34">720</text><text x="867" y="34">840</text><text x="987" y="34">960</text><text x="1107" y="34">1080</text>
+  </g>
+
+  <!-- registration marks -->
+  <g stroke="#D97757" stroke-width="2" fill="none" opacity=".8">
+    <path d="M20 316V324H28"/><path d="M1180 316V324H1172"/>
+  </g>
+
+  <!-- left: identity -->
+  <g class="mono">
+    <text x="72" y="104" font-size="13" letter-spacing="2" fill="#D97757">// REPOSITORY TEMPLATE · AI-AGENT WORKSPACE</text>
+  </g>
+  <g class="mono">
+    <text x="70" y="176" font-size="64" font-weight="700" fill="#F2F5F9" letter-spacing="-1">vibe-template</text>
+  </g>
+  <g class="mono">
+    <text x="72" y="216" font-size="18" fill="#8B9BB0">one workspace · every agent · same rules</text>
+  </g>
+  <g class="mono">
+    <rect x="72" y="244" width="500" height="44" rx="8" fill="#111823" stroke="#263244"/>
+    <circle cx="92" cy="266" r="4" fill="#3FB950"/>
+    <text x="108" y="272" font-size="16" fill="#C9D4E3"><tspan fill="#D97757">$</tspan> gh repo create my-app --template<tspan class="blink" fill="#D97757"> ▋</tspan></text>
+  </g>
+
+  <!-- right: schematic -->
+  <g>
+    <path class="trace" d="M890 178H935V110H980"/>
+    <path class="trace" d="M890 178H935V246H980"/>
+    <path class="trace" d="M805 206V286"/>
+    <path class="flow" d="M890 178H935V110H980"/>
+    <path class="flow" d="M890 178H935V246H980"/>
+    <path class="flow" d="M805 206V286"/>
+    <circle cx="935" cy="178" r="5" fill="#0B0F14" stroke="#D97757" stroke-width="2"/>
+
+    <circle r="4" fill="#FFB08F" filter="url(#glow)">
+      <animateMotion dur="1.8s" repeatCount="indefinite" path="M890 178H935V110H980"/>
+    </circle>
+    <circle r="4" fill="#FFB08F" filter="url(#glow)">
+      <animateMotion dur="1.8s" begin=".9s" repeatCount="indefinite" path="M890 178H935V246H980"/>
+    </circle>
+
+    <g class="mono">
+      <!-- source node -->
+      <rect x="720" y="150" width="170" height="56" rx="6" fill="#141B26" stroke="#D97757" stroke-width="2"/>
+      <text x="805" y="176" font-size="17" font-weight="700" fill="#F2F5F9" text-anchor="middle">AGENTS.md</text>
+      <text x="805" y="194" font-size="10" fill="#8B9BB0" text-anchor="middle" letter-spacing="1">SOURCE OF TRUTH</text>
+
+      <!-- agents -->
+      <rect x="980" y="86" width="160" height="48" rx="6" fill="#141B26" stroke="#3A4A60"/>
+      <text x="1060" y="108" font-size="15" font-weight="700" fill="#F2F5F9" text-anchor="middle">Claude Code</text>
+      <text x="1060" y="124" font-size="10" fill="#8B9BB0" text-anchor="middle">via @AGENTS.md</text>
+
+      <rect x="980" y="222" width="160" height="48" rx="6" fill="#141B26" stroke="#3A4A60"/>
+      <text x="1060" y="244" font-size="15" font-weight="700" fill="#F2F5F9" text-anchor="middle">Codex</text>
+      <text x="1060" y="260" font-size="10" fill="#8B9BB0" text-anchor="middle">native</text>
+
+      <!-- workspace chip -->
+      <rect x="700" y="286" width="210" height="30" rx="6" fill="#111823" stroke="#263244"/>
+      <text x="805" y="305" font-size="11" fill="#8B9BB0" text-anchor="middle">apps/ · docs/ · tools/ · var/</text>
+
+      <!-- title block -->
+      <g font-size="9" fill="#5A6F8C" letter-spacing="1">
+        <rect x="930" y="286" width="230" height="30" fill="none" stroke="#263244"/>
+        <path d="M1007 286V316M1084 286V316" stroke="#263244"/>
+        <text x="968" y="305" text-anchor="middle">REV 1.0</text>
+        <text x="1045" y="305" text-anchor="middle">SHEET 1/1</text>
+        <text x="1122" y="305" text-anchor="middle">LIC MIT</text>
+      </g>
+    </g>
+  </g>
+</svg>

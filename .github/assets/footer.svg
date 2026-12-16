@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="110" viewBox="0 0 1200 110" role="img" aria-label="End of file">
+  <defs>
+    <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <path d="M24 0H0V24" fill="none" stroke="#18212D" stroke-width="1"/>
+    </pattern>
+    <filter id="glow" x="-200%" y="-200%" width="500%" height="500%">
+      <feGaussianBlur stdDeviation="3" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <style>
+      .mono { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; }
+      .trace { fill: none; stroke: #2E3B4F; stroke-width: 2; }
+      .flow { fill: none; stroke: #D97757; stroke-width: 2; stroke-dasharray: 6 14; animation: flow 1.6s linear infinite; }
+      @keyframes flow { to { stroke-dashoffset: -40; } }
+      .blink { animation: blink 1.1s steps(1) infinite; }
+      @keyframes blink { 50% { opacity: 0; } }
+    </style>
+  </defs>
+
+  <rect width="1200" height="110" rx="16" fill="#0B0F14"/>
+  <rect width="1200" height="110" rx="16" fill="url(#grid)"/>
+  <rect x="0.5" y="0.5" width="1199" height="109" rx="15.5" fill="none" stroke="#263244"/>
+
+  <!-- bus line through the EOF node -->
+  <path class="trace" d="M310 55H540M660 55H890"/>
+  <path class="flow" d="M310 55H540M660 55H890"/>
+  <circle cx="310" cy="55" r="5" fill="#0B0F14" stroke="#D97757" stroke-width="2"/>
+  <circle cx="890" cy="55" r="5" fill="#0B0F14" stroke="#D97757" stroke-width="2"/>
+  <circle r="4" fill="#FFB08F" filter="url(#glow)">
+    <animateMotion dur="2.4s" repeatCount="indefinite" path="M310 55H540"/>
+  </circle>
+  <circle r="4" fill="#FFB08F" filter="url(#glow)">
+    <animateMotion dur="2.4s" repeatCount="indefinite" path="M890 55H660"/>
+  </circle>
+
+  <g class="mono">
+    <rect x="540" y="35" width="120" height="40" rx="6" fill="#141B26" stroke="#D97757" stroke-width="2"/>
+    <text x="600" y="61" font-size="16" font-weight="700" fill="#F2F5F9" text-anchor="middle">EOF<tspan class="blink" fill="#D97757">▋</tspan></text>
+
+    <text x="48" y="52" font-size="13" font-weight="700" fill="#F2F5F9">vibe-template</text>
+    <text x="48" y="70" font-size="10" fill="#5A6F8C" letter-spacing="1">REV 1.0 · MIT</text>
+
+    <text x="1152" y="52" font-size="11" fill="#8B9BB0" text-anchor="end">built for Claude Code + Codex</text>
+    <text x="1152" y="70" font-size="10" fill="#5A6F8C" text-anchor="end" letter-spacing="1">// SAME RULES, EVERY SESSION</text>
+  </g>
+</svg>
