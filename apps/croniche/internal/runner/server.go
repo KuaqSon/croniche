@@ -11,9 +11,12 @@ import (
 
 const (
 	requestTimeout = 10 * time.Second
-	writeTimeout   = 30 * time.Second // a client that stops reading this long loses its job
+	shutdownGrace  = time.Second
 	maxRequest     = 1 << 20
 )
+
+// writeTimeout bounds flushing output and the result once a job has ended.
+var writeTimeout = 30 * time.Second
 
 // Serve runs one job per connection until ctx is cancelled or Accept fails.
 // It stops every running job before it returns, and closes l.
@@ -37,26 +40,45 @@ func Serve(ctx context.Context, l net.Listener) error {
 	}
 }
 
-func handle(ctx context.Context, c net.Conn) {
+func handle(srv context.Context, c net.Conn) {
 	defer c.Close()
+	// on shutdown, expire pending reads and give pending writes a moment
+	defer context.AfterFunc(srv, func() {
+		c.SetReadDeadline(time.Now())
+		c.SetWriteDeadline(time.Now().Add(shutdownGrace))
+	})()
 	enc := json.NewEncoder(c)
-	send := func(m message) error {
+	// bound lets queued output and the result flush, unless the server is shutting down
+	bound := func() {
 		c.SetWriteDeadline(time.Now().Add(writeTimeout))
-		return enc.Encode(m)
+		if srv.Err() != nil {
+			c.SetWriteDeadline(time.Now().Add(shutdownGrace))
+		}
 	}
 
 	var req Request
 	c.SetReadDeadline(time.Now().Add(requestTimeout))
 	if err := json.NewDecoder(io.LimitReader(c, maxRequest)).Decode(&req); err != nil {
-		send(message{Result: &Result{ExitCode: -1, Error: "bad request: " + err.Error()}})
+		if srv.Err() == nil {
+			bound()
+			enc.Encode(message{Result: &Result{ExitCode: -1, Error: "bad request: " + err.Error()}})
+		}
+		return
+	}
+	if srv.Err() != nil {
 		return
 	}
 	c.SetReadDeadline(time.Time{})
 
-	ctx, cancel := context.WithCancel(ctx)
+	ctx, cancel := context.WithCancel(srv)
 	defer cancel()
 	go func() { io.Copy(io.Discard, c); cancel() }() // the client closing the connection stops the job
 
-	res := execute(ctx, req, func(b []byte) error { return send(message{Output: b}) })
-	send(message{Result: &res})
+	// no write deadline while the job runs: a slow client must not cost a healthy job
+	res, interrupted := execute(ctx, req, func(b []byte) error { return enc.Encode(message{Output: b}) }, bound)
+	if interrupted {
+		return // no result: the client sees the connection end
+	}
+	bound()
+	enc.Encode(message{Result: &res})
 }

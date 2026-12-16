@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -293,7 +294,8 @@ func TestMalformedRequest(t *testing.T) {
 func TestWriteFailureStopsJob(t *testing.T) {
 	done := make(chan Result, 1)
 	go func() {
-		done <- execute(context.Background(), Request{Command: "exec yes"}, func([]byte) error { return errors.New("closed") })
+		res, _ := execute(context.Background(), Request{Command: "exec yes"}, func([]byte) error { return errors.New("closed") }, func() {})
+		done <- res
 	}()
 	select {
 	case <-done:
@@ -332,4 +334,136 @@ func TestNoLeaks(t *testing.T) {
 			t.Fatalf("fds %d -> %d, goroutines %d -> %d", fds, f, gs, g)
 		}
 	}
+}
+
+type slowWriter struct {
+	countWriter
+	delay time.Duration
+	slept bool
+}
+
+func (w *slowWriter) Write(p []byte) (int, error) {
+	if !w.slept {
+		w.slept = true
+		time.Sleep(w.delay)
+	}
+	return w.countWriter.Write(p)
+}
+
+// startCancellable is startServer with a handle on shutdown.
+func startCancellable(t *testing.T) (Client, context.CancelFunc, <-chan error) {
+	l, sock := listen(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- Serve(ctx, l) }()
+	t.Cleanup(cancel)
+	return Client{Socket: sock}, cancel, done
+}
+
+func waitServed(t *testing.T, done <-chan error, within time.Duration) {
+	t.Helper()
+	select {
+	case <-done:
+	case <-time.After(within):
+		t.Fatalf("Serve still running %v after shutdown", within)
+	}
+}
+
+func TestShutdownInterruptedJobIsLost(t *testing.T) {
+	c, cancel, done := startCancellable(t)
+	pidFile := filepath.Join(tempDir(t), "pid")
+	cmd := "trap 'exit 0' TERM; echo $$ > " + pidFile + "; sleep 60 & wait; echo finished"
+	type reply struct {
+		res Result
+		err error
+	}
+	got := make(chan reply, 1)
+	go func() {
+		res, err := c.Run(context.Background(), Request{Command: cmd, TimeoutSec: 60}, &bytes.Buffer{})
+		got <- reply{res, err}
+	}()
+	readPID(t, pidFile)
+	cancel()
+	waitServed(t, done, 8*time.Second)
+	if r := <-got; !errors.Is(r.err, ErrLost) {
+		t.Fatalf("interrupted job reported as %+v, %v", r.res, r.err)
+	}
+}
+
+func TestCancelledServerDoesNotStartJob(t *testing.T) {
+	marker := filepath.Join(tempDir(t), "ran")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	cli, srv := net.Pipe()
+	done := make(chan struct{})
+	go func() { handle(ctx, srv); close(done) }()
+	json.NewEncoder(cli).Encode(Request{Command: "touch " + marker})
+	cli.Close()
+	<-done
+	time.Sleep(200 * time.Millisecond)
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("job started after shutdown")
+	}
+}
+
+func TestDetachedWriterDoesNotHoldRun(t *testing.T) {
+	if _, err := exec.LookPath("perl"); err != nil {
+		t.Skip("perl not available")
+	}
+	// perl leaves the process group with setsid (the setsid command is missing on macOS)
+	cmd := `perl -MPOSIX -e '$|=1; fork and exit; POSIX::setsid(); while (1) { print "x\n"; select(undef,undef,undef,0.05) }'; echo done`
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	var buf bytes.Buffer
+	start := time.Now()
+	res, err := startServer(t).Run(ctx, Request{Command: cmd, TimeoutSec: 30}, &buf)
+	if d := time.Since(start); err != nil || res.ExitCode != 0 || d > 4*time.Second || !strings.Contains(buf.String(), "done\n") {
+		t.Fatalf("res=%+v err=%v after %v", res, err, d)
+	}
+}
+
+func TestSlowClientKeepsBufferedOutput(t *testing.T) {
+	w := &slowWriter{delay: 3 * time.Second}
+	res, err := startServer(t).Run(context.Background(), Request{Command: "head -c 4194304 /dev/zero", TimeoutSec: 60}, w)
+	if err != nil || res.ExitCode != 0 || w.countWriter != 4<<20 {
+		t.Fatalf("got %d bytes, res=%+v err=%v", w.countWriter, res, err)
+	}
+}
+
+func TestStalledClientDoesNotCostRunningJob(t *testing.T) {
+	old := writeTimeout
+	writeTimeout = 500 * time.Millisecond
+	defer func() { writeTimeout = old }()
+	w := &slowWriter{delay: 2 * time.Second}
+	res, err := startServer(t).Run(context.Background(), Request{Command: "head -c 4194304 /dev/zero; sleep 3", TimeoutSec: 60}, w)
+	if err != nil || res.ExitCode != 0 || w.countWriter != 4<<20 {
+		t.Fatalf("got %d bytes, res=%+v err=%v", w.countWriter, res, err)
+	}
+}
+
+func TestShutdownWithIdleConnection(t *testing.T) {
+	c, cancel, done := startCancellable(t)
+	conn, err := net.Dial("unix", c.Socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	time.Sleep(100 * time.Millisecond)
+	cancel()
+	waitServed(t, done, 1500*time.Millisecond)
+}
+
+func TestShutdownWithStalledClient(t *testing.T) {
+	c, cancel, done := startCancellable(t)
+	pidFile := filepath.Join(tempDir(t), "pid")
+	conn, err := net.Dial("unix", c.Socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	json.NewEncoder(conn).Encode(Request{Command: "echo $$ > " + pidFile + "; exec yes", TimeoutSec: 60})
+	readPID(t, pidFile)
+	time.Sleep(300 * time.Millisecond) // let the output back up
+	cancel()
+	waitServed(t, done, 4*time.Second)
 }
