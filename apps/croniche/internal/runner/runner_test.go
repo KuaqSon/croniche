@@ -467,3 +467,36 @@ func TestShutdownWithStalledClient(t *testing.T) {
 	cancel()
 	waitServed(t, done, 4*time.Second)
 }
+
+func TestDetachedFloodDoesNotHoldRun(t *testing.T) {
+	if _, err := exec.LookPath("perl"); err != nil {
+		t.Skip("perl not available")
+	}
+	// the detached child writes in a tight loop, keeping the pipe full after the shell is gone
+	cmd := `perl -MPOSIX -e '$|=1; fork and exit; POSIX::setsid(); while (1) { print "x" x 4096 }'; echo done`
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	defer cancel()
+	start := time.Now()
+	res, err := startServer(t).Run(ctx, Request{Command: cmd, TimeoutSec: 60}, new(countWriter))
+	if d := time.Since(start); err != nil || res.ExitCode != 0 || d > 5*time.Second {
+		t.Fatalf("res=%+v err=%v after %v", res, err, d)
+	}
+}
+
+func TestShutdownForwardsGraceOutput(t *testing.T) {
+	c, cancel, done := startCancellable(t)
+	pidFile := filepath.Join(tempDir(t), "pid")
+	cmd := "trap 'echo t0; sleep 2; echo t2; exit 0' TERM; echo $$ > " + pidFile + "; while :; do sleep 0.1; done"
+	var buf bytes.Buffer
+	errc := make(chan error, 1)
+	go func() {
+		_, err := c.Run(context.Background(), Request{Command: cmd, TimeoutSec: 60}, &buf)
+		errc <- err
+	}()
+	readPID(t, pidFile)
+	cancel()
+	waitServed(t, done, 8*time.Second)
+	if err := <-errc; !errors.Is(err, ErrLost) || !strings.Contains(buf.String(), "t0\n") || !strings.Contains(buf.String(), "t2\n") {
+		t.Fatalf("err=%v out=%q", err, buf.String())
+	}
+}

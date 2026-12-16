@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -42,14 +43,19 @@ func Serve(ctx context.Context, l net.Listener) error {
 
 func handle(srv context.Context, c net.Conn) {
 	defer c.Close()
-	// on shutdown, expire pending reads and give pending writes a moment
+	// Shutdown expires pending reads. Output keeps flowing while the job winds down;
+	// once the job is gone, writes get only shutdownGrace.
+	var over atomic.Bool
 	defer context.AfterFunc(srv, func() {
 		c.SetReadDeadline(time.Now())
-		c.SetWriteDeadline(time.Now().Add(shutdownGrace))
+		if over.Load() {
+			c.SetWriteDeadline(time.Now().Add(shutdownGrace))
+		}
 	})()
 	enc := json.NewEncoder(c)
-	// bound lets queued output and the result flush, unless the server is shutting down
+	// bound lets queued output and the result flush, once the job is gone
 	bound := func() {
+		over.Store(true)
 		c.SetWriteDeadline(time.Now().Add(writeTimeout))
 		if srv.Err() != nil {
 			c.SetWriteDeadline(time.Now().Add(shutdownGrace))
@@ -58,6 +64,9 @@ func handle(srv context.Context, c net.Conn) {
 
 	var req Request
 	c.SetReadDeadline(time.Now().Add(requestTimeout))
+	if srv.Err() != nil {
+		return // the deadline above may have overwritten the shutdown one
+	}
 	if err := json.NewDecoder(io.LimitReader(c, maxRequest)).Decode(&req); err != nil {
 		if srv.Err() == nil {
 			bound()

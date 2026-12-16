@@ -15,6 +15,7 @@ import (
 const (
 	graceTime = 5 * time.Second // SIGTERM to SIGKILL
 	drainTime = 2 * time.Second // time spent waiting on the pipe once the job has ended
+	drainMax  = 1 << 20         // bytes read once the job has ended: a full pipe at most (Linux default maximum)
 )
 
 var baseEnv = []string{"PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG"}
@@ -86,9 +87,10 @@ func execute(ctx context.Context, req Request, emit func([]byte) error, ended fu
 		buf := make([]byte, 32<<10)
 		failed := false
 		budget := drainTime // only time spent waiting in Read counts, not time blocked in emit
+		room := drainMax
 		for {
 			if drainFrom.Load() != 0 {
-				if budget <= 0 {
+				if budget <= 0 || room <= 0 {
 					return
 				}
 				r.SetReadDeadline(time.Now().Add(budget))
@@ -97,6 +99,8 @@ func execute(ctx context.Context, req Request, emit func([]byte) error, ended fu
 			n, err := r.Read(buf)
 			if f := drainFrom.Load(); f != 0 {
 				budget -= time.Since(maxTime(t0, time.Unix(0, f)))
+				n = min(n, room) // anything beyond a full pipe was written after the job ended
+				room -= n
 			}
 			if n > 0 && !failed && emit(buf[:n]) != nil {
 				failed = true
