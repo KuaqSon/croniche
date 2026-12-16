@@ -4,7 +4,7 @@ Instructions for every AI agent (Claude Code, Codex, …) working in this reposi
 
 ## State of the repo
 
-This is a workspace template (`vibe-template`), not an application. There is no build system, package manifest, linter, or test suite yet, so there are no build/lint/test commands. When a domain is added under `apps/`, add its commands to this file.
+`apps/croniche/` is the first domain (a Go module: self-hosted cron manager). The workspace template layout below still applies to everything else.
 
 ## Layout
 
@@ -85,6 +85,16 @@ Never rewrite an accepted record. Supersede it with a new one and update the old
 - Keep a task inside one domain when possible. If a change spans domains (e.g. an API change touching `backend` and `frontend`), list every affected domain in the plan.
 - Each domain owns its own dependencies, config, and `.env`. Commit a `.env.example` listing every variable without real values.
 - When you create a new domain, add its setup, run, test, and lint commands to this file.
+
+### `apps/croniche` (Go)
+
+Run from `apps/croniche/`:
+
+- Test: `go test -race ./...` (`-race` needs CGO; without it use `go test ./...`)
+- Vet: `go vet ./...`
+- Format: `gofmt -l .` (must print nothing)
+
+The shipped binary is built with `CGO_ENABLED=0` and must not need CGO.
 
 ## 5. Before saying "done"
 
