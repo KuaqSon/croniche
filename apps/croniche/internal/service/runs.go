@@ -32,29 +32,44 @@ type Run struct {
 type claimResult int
 
 const (
-	claimed  claimResult = iota // the caller now owns the job and must release it
-	busy                        // another run is in flight
-	rejected                    // shutting down or being deleted
+	claimed   claimResult = iota // the caller now owns the job and must release it
+	busy                         // another run is in flight
+	rejected                     // shutting down or being deleted
+	duplicate                    // the same scheduled instant is already in flight
 )
+
+// busyEntry describes why a job is reserved. at is the scheduled instant in
+// unix milliseconds, the precision the database keeps; hasAt is false for manual runs.
+type busyEntry struct {
+	deleting bool
+	hasAt    bool
+	at       int64
+}
 
 // claim reserves the job for a run. For claimed and busy it also counts the
 // caller in wg, which the caller must Done. Add happens under runMu while not
 // closing, so it cannot race with Shutdown's Wait.
-func (s *Service) claim(id int64) claimResult {
+func (s *Service) claim(id int64, at *time.Time) claimResult {
 	s.runMu.Lock()
 	defer s.runMu.Unlock()
 	if s.closing {
 		return rejected
 	}
-	deleting, present := s.busy[id]
+	e, present := s.busy[id]
+	e2 := busyEntry{}
+	if at != nil {
+		e2 = busyEntry{hasAt: true, at: ms(*at)}
+	}
 	switch {
-	case deleting:
+	case e.deleting:
 		return rejected
+	case present && e.hasAt && e2.hasAt && e.at == e2.at:
+		return duplicate
 	case present:
 		s.wg.Add(1)
 		return busy
 	}
-	s.busy[id] = false
+	s.busy[id] = e2
 	s.wg.Add(1)
 	return claimed
 }
@@ -68,7 +83,7 @@ func (s *Service) release(id int64) {
 // Fire starts a scheduled run and returns at once. A job that is still running
 // gets a skipped row instead; a disabled or deleted job gets nothing.
 func (s *Service) Fire(jobID int64, scheduledAt time.Time) {
-	switch s.claim(jobID) {
+	switch s.claim(jobID, &scheduledAt) {
 	case claimed:
 		go func() {
 			defer s.wg.Done()
@@ -90,7 +105,7 @@ func (s *Service) Fire(jobID int64, scheduledAt time.Time) {
 
 // RunNow starts a manual run, even for a disabled job, and returns its id once it is recorded.
 func (s *Service) RunNow(ctx context.Context, a Actor, jobID int64) (int64, error) {
-	switch s.claim(jobID) {
+	switch s.claim(jobID, nil) {
 	case busy:
 		s.wg.Done()
 		return 0, ErrJobRunning
@@ -107,7 +122,7 @@ func (s *Service) RunNow(ctx context.Context, a Actor, jobID int64) (int64, erro
 	if err != nil || !ok {
 		s.release(jobID)
 		s.wg.Done()
-		return 0, err
+		return l.runID, err // a run recorded as failed has an id but nothing to execute
 	}
 	go func() {
 		defer s.wg.Done()
@@ -177,6 +192,7 @@ func (s *Service) begin(ctx context.Context, id int64, trigger string, at *time.
 				return err
 			}
 		}
+		l.runID = runID
 		if status == "running" {
 			ok = true
 			l = launch{runID: runID, secrets: secrets, req: runner.Request{
@@ -253,7 +269,7 @@ func (s *Service) recordSkipped(id int64, at time.Time) error {
 
 // execute runs the job and records the outcome. The job stays reserved by the caller until it returns.
 func (s *Service) execute(jobID int64, l launch) {
-	rel := filepath.Join("logs", strconv.FormatInt(jobID, 10), strconv.FormatInt(l.runID, 10)+".log")
+	rel := logRel(jobID, l.runID)
 	lw := runlog.New(filepath.Join(s.dir, rel), runlog.MaxBytes)
 	m := secret.NewMasker(lw, l.secrets)
 	res, err := s.runner.Run(s.runCtx, l.req, m)
@@ -313,11 +329,44 @@ func (s *Service) Shutdown() {
 	s.wg.Wait()
 }
 
-// RecoverRuns marks runs left running by a previous process as interrupted.
+func logRel(jobID, runID int64) string {
+	return filepath.Join("logs", strconv.FormatInt(jobID, 10), strconv.FormatInt(runID, 10)+".log")
+}
+
+// RecoverRuns marks runs left running by a previous process as interrupted,
+// keeping whatever output they wrote before the crash.
 func (s *Service) RecoverRuns(ctx context.Context) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE runs SET status='interrupted',reason='app restarted',
-		finished_at=max(?,started_at) WHERE status='running'`, ms(s.now()))
-	return err
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`SELECT id,job_id FROM runs WHERE status='running'`)
+		if err != nil {
+			return err
+		}
+		type pair struct{ run, job int64 }
+		var running []pair
+		for rows.Next() {
+			var p pair
+			if err := rows.Scan(&p.run, &p.job); err != nil {
+				rows.Close()
+				return err
+			}
+			running = append(running, p)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		for _, p := range running {
+			rel, size := "", int64(0)
+			if fi, err := os.Stat(filepath.Join(s.dir, logRel(p.job, p.run))); err == nil {
+				rel, size = logRel(p.job, p.run), fi.Size()
+			}
+			if _, err := tx.Exec(`UPDATE runs SET status='interrupted',reason='app restarted',
+				finished_at=max(?,started_at),log_path=?,log_bytes=? WHERE id=?`, ms(s.now()), rel, size, p.run); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // RecordMissed adds one missed row per enabled job whose schedule fired while the app was off.
@@ -400,19 +449,26 @@ func (s *Service) ListRuns(ctx context.Context, jobID int64, limit, offset int) 
 
 // OpenRunLog opens a run's log. A run that printed nothing yields an empty reader.
 func (s *Service) OpenRunLog(ctx context.Context, runID int64) (io.ReadCloser, error) {
-	var rel string
-	err := s.db.QueryRowContext(ctx, `SELECT log_path FROM runs WHERE id=?`, runID).Scan(&rel)
+	var rel, status string
+	var jobID int64
+	err := s.db.QueryRowContext(ctx, `SELECT log_path,status,job_id FROM runs WHERE id=?`, runID).Scan(&rel, &status, &jobID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, err
 	}
-	if rel == "" {
+	inProgress := rel == "" && status == "running" // the path is only stored when the run ends
+	if inProgress {
+		rel = logRel(jobID, runID)
+	} else if rel == "" {
 		return io.NopCloser(strings.NewReader("")), nil
 	}
 	f, err := os.Open(filepath.Join(s.dir, rel))
 	if errors.Is(err, os.ErrNotExist) {
+		if inProgress {
+			return io.NopCloser(strings.NewReader("")), nil
+		}
 		return nil, ErrLogGone
 	}
 	if err != nil {

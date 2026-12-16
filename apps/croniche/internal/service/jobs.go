@@ -302,7 +302,7 @@ func (s *Service) DeleteJob(ctx context.Context, a Actor, id int64) error {
 		s.runMu.Unlock()
 		return ErrJobRunning
 	}
-	s.busy[id] = true
+	s.busy[id] = busyEntry{deleting: true}
 	s.runMu.Unlock()
 	defer s.release(id)
 	err := s.inTx(ctx, func(tx *sql.Tx) error {

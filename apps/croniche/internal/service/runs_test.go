@@ -165,12 +165,13 @@ func TestSecretThatCannotBeDecrypted(t *testing.T) {
 	j, _ := s.CreateJob(ctx, actor, in)
 	mustExec(t, s, `UPDATE variables SET value=? WHERE id=?`, []byte("garbage-garbage-garbage-garbage"), v.ID)
 	f := withRunner(s, nil)
-	if _, err := s.RunNow(ctx, actor, j.ID); err != nil {
+	id, err := s.RunNow(ctx, actor, j.ID)
+	if err != nil {
 		t.Fatal(err)
 	}
 	settle(s)
 	r := runsOf(t, s, j.ID)[0]
-	if f.count() != 0 || r.Status != "failed" || !strings.Contains(r.Reason, "PW") || r.FinishedAt == nil {
+	if id != r.ID || f.count() != 0 || r.Status != "failed" || !strings.Contains(r.Reason, "PW") || r.FinishedAt == nil {
 		t.Fatalf("calls=%d run=%+v", f.count(), r)
 	}
 }
@@ -233,6 +234,22 @@ func TestFireSameInstantOnce(t *testing.T) {
 	got, _ := s.GetJob(ctx, j.ID)
 	if !got.LastScheduledAt.Equal(at) {
 		t.Fatalf("last = %v", got.LastScheduledAt)
+	}
+}
+
+func TestFireDuplicateInstantRunsOnce(t *testing.T) {
+	for range 30 {
+		s := newTestService(t)
+		j := mustJob(t, s, "j")
+		f := withRunner(s, nil)
+		at := time.Date(2026, 1, 2, 3, 5, 0, 0, time.UTC)
+		s.Fire(j.ID, at)
+		s.Fire(j.ID, at)
+		settle(s)
+		r := runsOf(t, s, j.ID)
+		if len(r) != 1 || r[0].Status != "success" || f.count() != 1 {
+			t.Fatalf("runs=%+v calls=%d", r, f.count())
+		}
 	}
 }
 
@@ -356,13 +373,61 @@ func TestRecoverRuns(t *testing.T) {
 	s := newTestService(t)
 	j := mustJob(t, s, "j")
 	mustExec(t, s, `INSERT INTO runs(job_id,trigger,started_at,status) VALUES(?,?,?,?)`, j.ID, "manual", ms(s.now()), "running")
+	mustExec(t, s, `INSERT INTO runs(job_id,trigger,started_at,status) VALUES(?,?,?,?)`, j.ID, "manual", ms(s.now())+1, "running")
+	os.MkdirAll(filepath.Join(s.dir, "logs", "1"), 0o700)
+	os.WriteFile(filepath.Join(s.dir, "logs", "1", "1.log"), []byte("before crash"), 0o600)
 	if err := s.RecoverRuns(ctx); err != nil {
 		t.Fatal(err)
 	}
-	r := runsOf(t, s, j.ID)[0]
-	if r.Status != "interrupted" || r.Reason != "app restarted" || r.FinishedAt == nil {
-		t.Fatalf("run = %+v", r)
+	runs := runsOf(t, s, j.ID)
+	for _, r := range runs {
+		if r.Status != "interrupted" || r.Reason != "app restarted" || r.FinishedAt == nil {
+			t.Fatalf("run = %+v", r)
+		}
 	}
+	if runs[1].LogBytes != 12 || runs[0].LogBytes != 0 {
+		t.Fatalf("log bytes = %d, %d", runs[1].LogBytes, runs[0].LogBytes)
+	}
+	rc, err := s.OpenRunLog(ctx, runs[1].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rc.Close()
+	if b, _ := io.ReadAll(rc); string(b) != "before crash" {
+		t.Fatalf("log = %q", b)
+	}
+}
+
+func TestOpenRunLogInProgress(t *testing.T) {
+	s := newTestService(t)
+	j := mustJob(t, s, "j")
+	wrote, release := make(chan struct{}), make(chan struct{})
+	withRunner(s, func(_ context.Context, _ runner.Request, out io.Writer) (runner.Result, error) {
+		close(wrote)
+		<-release
+		return runner.Result{}, nil
+	})
+	id, _ := s.RunNow(ctx, actor, j.ID)
+	<-wrote
+	read := func() string {
+		rc, err := s.OpenRunLog(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rc.Close()
+		b, _ := io.ReadAll(rc)
+		return string(b)
+	}
+	if got := read(); got != "" {
+		t.Fatalf("log before any output = %q", got)
+	}
+	os.MkdirAll(filepath.Join(s.dir, "logs", "1"), 0o700)
+	os.WriteFile(filepath.Join(s.dir, "logs", "1", "1.log"), []byte("partial"), 0o600)
+	if got := read(); got != "partial" {
+		t.Fatalf("log = %q", got)
+	}
+	close(release)
+	settle(s)
 }
 
 func TestShutdownInterrupts(t *testing.T) {

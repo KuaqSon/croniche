@@ -34,7 +34,7 @@ type Service struct {
 	dir    string // data directory; run logs live under dir/logs
 
 	runMu   sync.Mutex
-	busy    map[int64]bool // jobs with a run in flight or a delete in progress; true means deleting
+	busy    map[int64]busyEntry // jobs with a run in flight or a delete in progress
 	closing bool
 	wg      sync.WaitGroup // started runs; Add only under runMu while !closing
 	runCtx  context.Context
@@ -51,7 +51,7 @@ func New(c Config) *Service {
 	}
 	runCtx, cancel := context.WithCancel(context.Background())
 	return &Service{db: c.Store.DB, box: c.Box, runner: c.Runner, now: now, dir: c.Store.Dir,
-		busy: map[int64]bool{}, runCtx: runCtx, cancel: cancel}
+		busy: map[int64]busyEntry{}, runCtx: runCtx, cancel: cancel}
 }
 
 // Actor is who performed an action: Type is "user" or "token".
