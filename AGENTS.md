@@ -93,6 +93,11 @@ Run from `apps/croniche/`:
 - Test: `go test -race ./...` (`-race` needs CGO; without it use `go test ./...`)
 - Vet: `go vet ./...`
 - Format: `gofmt -l .` (must print nothing)
+- Build: `CGO_ENABLED=0 go build -ldflags "-s -w" -o croniche .`
+- Serve: `./croniche serve -data <dir> -runner-socket <path> [-key <path>]` (the key defaults to `<dir>/secret.key`; no HTTP port is opened yet)
+- Runner: `./croniche runner -socket <path>` creates a 0600 socket for development; without `-socket` it takes the socket systemd passes on fd 3
+- E2E (real binaries, about a minute): `CRONICHE_E2E=1 go test -run E2E -v .`
+- Isolation (needs Linux and root, so use Docker): `docker run --rm -v "$PWD":/src:ro -w /src -e CRONICHE_ISOLATION=1 golang:1.27 go test -run Isolation -v .`
 
 The shipped binary is built with `CGO_ENABLED=0` and must not need CGO.
 

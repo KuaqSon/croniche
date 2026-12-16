@@ -1,0 +1,88 @@
+// Command croniche is a self-hosted cron manager: "serve" owns the data and the
+// schedule, "runner" executes jobs under another user.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+)
+
+const usage = `usage:
+  croniche serve  -data <dir> -runner-socket <path> [-key <path>]
+  croniche runner [-socket <path>]
+`
+
+// errUsage marks a command line mistake: the usage text is printed and the exit code is 2.
+var errUsage = errors.New("usage")
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	os.Exit(run(ctx, os.Args[1:], os.Stderr))
+}
+
+func run(ctx context.Context, args []string, stderr io.Writer) int {
+	err := dispatch(ctx, args, stderr)
+	switch {
+	case err == nil:
+		return 0
+	case errors.Is(err, errUsage):
+		fmt.Fprint(stderr, usage)
+		return 2
+	default:
+		fmt.Fprintln(stderr, "croniche:", err)
+		return 1
+	}
+}
+
+func dispatch(ctx context.Context, args []string, stderr io.Writer) error {
+	if len(args) == 0 {
+		return fmt.Errorf("%w: missing command", errUsage)
+	}
+	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
+	fs.SetOutput(io.Discard) // errors are reported once, by run
+	logger := slog.New(slog.NewTextHandler(stderr, nil))
+	slog.SetDefault(logger)
+	switch args[0] {
+	case "serve":
+		data := fs.String("data", "", "data directory")
+		sock := fs.String("runner-socket", "", "runner socket path")
+		key := fs.String("key", "", "secret key file (default <data>/secret.key)")
+		if err := parse(fs, args[1:]); err != nil {
+			return err
+		}
+		if *data == "" || *sock == "" {
+			return fmt.Errorf("%w: -data and -runner-socket are required", errUsage)
+		}
+		if *key == "" {
+			*key = filepath.Join(*data, "secret.key")
+		}
+		return serve(ctx, *data, *sock, *key)
+	case "runner":
+		sock := fs.String("socket", "", "socket path (default: socket from systemd)")
+		if err := parse(fs, args[1:]); err != nil {
+			return err
+		}
+		return runRunner(ctx, *sock)
+	default:
+		return fmt.Errorf("%w: unknown command %q", errUsage, args[0])
+	}
+}
+
+func parse(fs *flag.FlagSet, args []string) error {
+	if err := fs.Parse(args); err != nil {
+		return fmt.Errorf("%w: %v", errUsage, err)
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("%w: unexpected argument %q", errUsage, fs.Arg(0))
+	}
+	return nil
+}
