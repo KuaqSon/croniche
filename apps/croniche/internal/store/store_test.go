@@ -103,3 +103,37 @@ func TestOpenRejectsNewerSchema(t *testing.T) {
 		t.Fatalf("user_version = %d, %v", v, err)
 	}
 }
+
+func TestOpenRelativeDir(t *testing.T) {
+	t.Chdir(t.TempDir())
+	s, err := Open("data")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if !filepath.IsAbs(s.Dir) {
+		t.Errorf("Dir = %q, want absolute", s.Dir)
+	}
+}
+
+func TestOpenTightensExistingDir(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "data")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	fi, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fi.Mode().Perm(); got != 0o700 {
+		t.Errorf("mode = %o, want 700", got)
+	}
+}

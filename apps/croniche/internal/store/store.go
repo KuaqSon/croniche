@@ -30,7 +30,15 @@ type Store struct {
 
 // Open creates dataDir if needed, locks it, and returns a migrated database.
 func Open(dataDir string) (*Store, error) {
+	dataDir, err := filepath.Abs(dataDir)
+	if err != nil {
+		return nil, err
+	}
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		return nil, err
+	}
+	// MkdirAll leaves an existing directory's mode alone; the job user must not read it.
+	if err := os.Chmod(dataDir, 0o700); err != nil {
 		return nil, err
 	}
 	lock, err := os.OpenFile(filepath.Join(dataDir, "lock"), os.O_CREATE|os.O_RDWR, 0o600)
