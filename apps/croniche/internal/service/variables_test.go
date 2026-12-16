@@ -87,7 +87,7 @@ func TestPlainValueInAudit(t *testing.T) {
 	}
 }
 
-func TestSecretToPlainNeedsNewValue(t *testing.T) {
+func TestKindChangeNeedsNewValue(t *testing.T) {
 	s := newTestService(t)
 	v, _ := s.CreateVariable(ctx, actor, VariableInput{Name: "S", Kind: "secret", Value: str("hunter2")})
 	_, err := s.UpdateVariable(ctx, actor, v.ID, VariableInput{Name: "S", Kind: "plain"})
@@ -100,19 +100,26 @@ func TestSecretToPlainNeedsNewValue(t *testing.T) {
 	}
 
 	p, _ := s.CreateVariable(ctx, actor, VariableInput{Name: "P", Kind: "plain", Value: str("topsecretvalue")})
-	got, err := s.UpdateVariable(ctx, actor, p.ID, VariableInput{Name: "P", Kind: "secret"})
+	for name, val := range map[string]*string{"no value": nil, "same value": str("topsecretvalue"), "same but for spaces": str("topsecretvalue\n")} {
+		_, err := s.UpdateVariable(ctx, actor, p.ID, VariableInput{Name: "P", Kind: "secret", Value: val})
+		if !errors.As(err, &ve) || ve.Field != "value" || strings.Contains(err.Error(), "topsecretvalue") {
+			t.Fatalf("plain->secret with %s: %v", name, err)
+		}
+	}
+	got, err := s.UpdateVariable(ctx, actor, p.ID, VariableInput{Name: "P", Kind: "secret", Value: str("rotatedvalue")})
 	if err != nil || got.Kind != "secret" || got.Value != "" {
 		t.Fatalf("plain->secret: %+v %v", got, err)
 	}
 	var raw []byte
 	s.db.QueryRow(`SELECT value FROM variables WHERE id=?`, p.ID).Scan(&raw)
-	if strings.Contains(string(raw), "topsecretvalue") {
-		t.Fatal("old plain value stored unencrypted")
+	if opened, err := s.box.Open(raw); err != nil || string(opened) != "rotatedvalue" {
+		t.Fatalf("new value not stored encrypted: %q %v", opened, err)
 	}
-	if opened, err := s.box.Open(raw); err != nil || string(opened) != "topsecretvalue" {
-		t.Fatalf("old value not preserved: %q %v", opened, err)
+	a := allAudit(t, s)
+	if strings.Contains(a, "rotatedvalue") {
+		t.Fatalf("audit leaks the secret:\n%s", a)
 	}
-	for _, line := range strings.Split(allAudit(t, s), "\n") {
+	for _, line := range strings.Split(a, "\n") {
 		if strings.HasPrefix(line, "variable.update") && strings.Contains(line, "topsecretvalue") {
 			t.Fatalf("update audit leaks value on plain->secret:\n%s", line)
 		}

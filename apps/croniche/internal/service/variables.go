@@ -183,20 +183,17 @@ func (s *Service) UpdateVariable(ctx context.Context, a Actor, id int64, in Vari
 		}
 		next := old
 		next.Name, next.Kind, next.Description = in.Name, in.Kind, in.Description
-		changed := in.Value != nil
 		switch {
+		case old.Kind == "plain" && in.Kind == "secret" &&
+			(in.Value == nil || strings.TrimSpace(*in.Value) == strings.TrimSpace(string(old.raw))):
+			// the audit log already holds the current value in clear text
+			return invalid("value", "a new value is required when changing a plain variable to secret")
 		case in.Value != nil && in.Kind == "secret":
 			next.raw = s.box.Seal([]byte(*in.Value))
 		case in.Value != nil:
 			next.raw = []byte(*in.Value)
 		case old.Kind == "secret" && in.Kind == "plain":
 			return invalid("value", "a new value is required when changing a secret to plain")
-		case old.Kind == "plain" && in.Kind == "secret":
-			if err := validateValue("secret", string(old.raw)); err != nil {
-				return err
-			}
-			next.raw = s.box.Seal(old.raw)
-			changed = true
 		}
 		now := ms(s.now())
 		if _, err := tx.Exec(`UPDATE variables SET name=?,kind=?,value=?,description=?,updated_at=? WHERE id=?`,
@@ -207,7 +204,7 @@ func (s *Service) UpdateVariable(ctx context.Context, a Actor, id int64, in Vari
 		// Values are audited only when both sides are plain, so a secret never leaks, even mid-conversion.
 		both := old.Kind == "plain" && next.Kind == "plain"
 		after := next.audit(both)
-		after["value_changed"] = changed
+		after["value_changed"] = in.Value != nil
 		if err := s.audit(tx, a, "variable.update", fmt.Sprintf("variable:%d", id), old.audit(both), after); err != nil {
 			return err
 		}
