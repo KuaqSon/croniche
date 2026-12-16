@@ -29,6 +29,9 @@ type Run struct {
 	LogBytes                int64
 }
 
+// errNotResponding ends a run whose runner is still silent well after the job's timeout.
+var errNotResponding = errors.New("runner not responding")
+
 type claimResult int
 
 const (
@@ -203,7 +206,10 @@ func (s *Service) begin(ctx context.Context, id int64, trigger string, at *time.
 	if errors.Is(err, ErrNotFound) && trigger == "schedule" {
 		err = nil
 	}
-	return l, ok, err
+	if err != nil {
+		return launch{}, false, err // the commit may have failed after l was filled in
+	}
+	return l, ok, nil
 }
 
 func jobVariables(tx *sql.Tx, jobID int64) ([]varValue, error) {
@@ -272,7 +278,11 @@ func (s *Service) execute(jobID int64, l launch) {
 	rel := logRel(jobID, l.runID)
 	lw := runlog.New(filepath.Join(s.dir, rel), runlog.MaxBytes)
 	m := secret.NewMasker(lw, l.secrets)
-	res, err := s.runner.Run(s.runCtx, l.req, m)
+	// The runner enforces the timeout; this deadline only catches one that never answers.
+	ctx, cancel := context.WithTimeoutCause(s.runCtx,
+		time.Duration(l.req.TimeoutSec)*time.Second+s.runnerMargin, errNotResponding)
+	defer cancel()
+	res, err := s.runner.Run(ctx, l.req, m)
 	m.Close() // flush the masker's tail into the writer before closing it
 	lw.Close()
 
@@ -295,6 +305,8 @@ func (s *Service) execute(jobID int64, l launch) {
 		status, reason = "failed", "runner unavailable"
 	case errors.Is(err, runner.ErrLost):
 		status, reason = "interrupted", "runner connection lost"
+	case context.Cause(ctx) == errNotResponding:
+		status, reason = "failed", errNotResponding.Error()
 	case s.runCtx.Err() != nil:
 		status, reason = "interrupted", "app shutting down"
 	default:
@@ -311,13 +323,8 @@ func (s *Service) execute(jobID int64, l launch) {
 	if lw.Size() > 0 {
 		path = rel
 	}
-	// not the run context: it may already be cancelled
-	_, uerr := s.db.ExecContext(context.Background(),
-		`UPDATE runs SET status=?,reason=?,exit_code=?,finished_at=max(?,started_at),log_path=?,log_bytes=? WHERE id=?`,
+	s.recordResult(l.runID, status, `UPDATE runs SET status=?,reason=?,exit_code=?,finished_at=max(?,started_at),log_path=?,log_bytes=? WHERE id=?`,
 		status, reason, exit, ms(s.now()), path, lw.Size(), l.runID)
-	if uerr != nil {
-		slog.Error("record run result", "run", l.runID, "status", status, "err", uerr)
-	}
 	// Off the caller's path so the job is released at once; the caller's wg count
 	// is still held, so Add cannot race with Shutdown's Wait.
 	s.wg.Add(1)
@@ -327,6 +334,27 @@ func (s *Service) execute(jobID int64, l launch) {
 			slog.Error("trim run logs", "err", err)
 		}
 	}()
+}
+
+// recordResult runs the update until it succeeds, waiting longer after each
+// failure. Shutdown cuts the wait short and leaves one last attempt.
+func (s *Service) recordResult(runID int64, status, update string, args ...any) {
+	for delay := time.Second; ; delay = min(2*delay, 30*time.Second) {
+		last := s.runCtx.Err() != nil
+		// not the run context: it may already be cancelled
+		_, err := s.db.ExecContext(context.Background(), update, args...)
+		if err == nil {
+			return
+		}
+		slog.Error("record run result", "run", runID, "status", status, "giving_up", last, "err", err)
+		if last {
+			return
+		}
+		select {
+		case <-time.After(delay):
+		case <-s.runCtx.Done():
+		}
+	}
 }
 
 // Shutdown stops new runs, cancels the ones in flight and waits for them to be recorded.

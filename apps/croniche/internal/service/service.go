@@ -33,6 +33,8 @@ type Service struct {
 	now    func() time.Time
 	dir    string // data directory; run logs live under dir/logs
 
+	runnerMargin time.Duration // how long past a job's timeout the runner may take to answer
+
 	runMu   sync.Mutex
 	busy    map[int64]busyEntry // jobs with a run in flight or a delete in progress
 	closing bool
@@ -53,7 +55,7 @@ func New(c Config) *Service {
 	}
 	runCtx, cancel := context.WithCancel(context.Background())
 	return &Service{db: c.Store.DB, box: c.Box, runner: c.Runner, now: now, dir: c.Store.Dir,
-		busy: map[int64]busyEntry{}, runCtx: runCtx, cancel: cancel}
+		runnerMargin: time.Minute, busy: map[int64]busyEntry{}, runCtx: runCtx, cancel: cancel}
 }
 
 // Actor is who performed an action: Type is "user" or "token".

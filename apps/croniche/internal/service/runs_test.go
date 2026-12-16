@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -567,4 +568,162 @@ func TestDeleteRacesFire(t *testing.T) {
 			t.Fatalf("runs left after delete: %d", n)
 		}
 	}
+}
+
+// failRunUpdates makes the next n updates of runs fail, counting them down in the
+// table "failures"; RAISE(FAIL) keeps the count while refusing the update.
+func failRunUpdates(t *testing.T, s *Service, n int) {
+	t.Helper()
+	mustExec(t, s, `CREATE TABLE failures(n INTEGER)`)
+	mustExec(t, s, `INSERT INTO failures VALUES(?)`, n)
+	mustExec(t, s, `CREATE TRIGGER fail_runs BEFORE UPDATE ON runs WHEN (SELECT n FROM failures)>0
+		BEGIN UPDATE failures SET n=n-1; SELECT RAISE(FAIL,'disk full'); END`)
+}
+
+func failuresLeft(t *testing.T, s *Service) (n int) {
+	t.Helper()
+	if err := s.db.QueryRow(`SELECT n FROM failures`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+func waitFailuresLeft(t *testing.T, s *Service, want int) {
+	t.Helper()
+	for end := time.Now().Add(10 * time.Second); failuresLeft(t, s) > want; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("%d failures left, want %d", failuresLeft(t, s), want)
+		}
+	}
+}
+
+func TestResultWriteIsRetried(t *testing.T) {
+	s := newTestService(t)
+	j, other := mustJob(t, s, "j"), mustJob(t, s, "other")
+	withRunner(s, func(_ context.Context, _ runner.Request, out io.Writer) (runner.Result, error) {
+		out.Write([]byte("hello"))
+		return runner.Result{ExitCode: 3}, nil
+	})
+	failRunUpdates(t, s, 1)
+	if _, err := s.RunNow(ctx, actor, j.ID); err != nil {
+		t.Fatal(err)
+	}
+	waitFailuresLeft(t, s, 0)
+	if _, err := s.RunNow(ctx, actor, j.ID); !errors.Is(err, ErrJobRunning) {
+		t.Fatalf("job not reserved while its result is pending: %v", err)
+	}
+	// another job runs to the end meanwhile
+	if _, err := s.RunNow(ctx, actor, other.ID); err != nil {
+		t.Fatal(err)
+	}
+	for end := time.Now().Add(700 * time.Millisecond); runsOf(t, s, other.ID)[0].Status == "running"; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("another job is blocked by the pending result")
+		}
+	}
+	settle(s)
+	r := runsOf(t, s, j.ID)
+	if len(r) != 1 || r[0].Status != "failed" || r[0].ExitCode == nil || *r[0].ExitCode != 3 || r[0].LogBytes != 5 || r[0].FinishedAt == nil {
+		t.Fatalf("runs = %+v", r)
+	}
+}
+
+func TestShutdownWhileResultPending(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		failures int
+		status   string
+	}{{"last attempt works", 2, "success"}, {"last attempt fails", 3, "running"}} {
+		t.Run(c.name, func(t *testing.T) {
+			s := newTestService(t)
+			j := mustJob(t, s, "j")
+			withRunner(s, nil)
+			failRunUpdates(t, s, c.failures)
+			s.RunNow(ctx, actor, j.ID)
+			waitFailuresLeft(t, s, c.failures-2) // the next retry is now 2 s away
+			start := time.Now()
+			s.Shutdown()
+			if d := time.Since(start); d > 1500*time.Millisecond {
+				t.Fatalf("Shutdown took %v", d)
+			}
+			if r := runsOf(t, s, j.ID)[0]; r.Status != c.status || failuresLeft(t, s) != 0 {
+				t.Fatalf("run = %+v, failures left = %d", r, failuresLeft(t, s))
+			}
+		})
+	}
+}
+
+func TestRunNowCommitFailure(t *testing.T) {
+	s := newTestService(t)
+	j := mustJob(t, s, "j")
+	f := withRunner(s, nil)
+	// a deferred foreign key violation is only reported by COMMIT
+	mustExec(t, s, `CREATE TABLE bad(job INTEGER REFERENCES jobs(id) DEFERRABLE INITIALLY DEFERRED)`)
+	mustExec(t, s, `CREATE TRIGGER fail_commit AFTER INSERT ON runs BEGIN INSERT INTO bad VALUES(-1); END`)
+	if id, err := s.RunNow(ctx, actor, j.ID); err == nil || id != 0 {
+		t.Fatalf("id=%d err=%v", id, err)
+	}
+	mustExec(t, s, `DROP TRIGGER fail_commit`)
+	if id, err := s.RunNow(ctx, actor, j.ID); err != nil || id == 0 {
+		t.Fatalf("after a failed commit: id=%d err=%v", id, err)
+	}
+	settle(s)
+	if n := len(runsOf(t, s, j.ID)); n != 1 || f.count() != 1 {
+		t.Fatalf("runs=%d calls=%d", n, f.count())
+	}
+}
+
+// listenUnix returns a listener on a path short enough for a unix socket.
+func listenUnix(t *testing.T) net.Listener {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "cr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	l, err := net.Listen("unix", filepath.Join(dir, "s"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	return l
+}
+
+func TestRunnerThatNeverAnswers(t *testing.T) {
+	setup := func(t *testing.T) (*Service, Job) {
+		s := newTestService(t)
+		s.runner = runner.Client{Socket: listenUnix(t).Addr().String()} // connections queue, nobody reads them
+		s.runnerMargin = 200 * time.Millisecond
+		in := goodJob("j")
+		in.TimeoutSec = 1
+		j, err := s.CreateJob(ctx, actor, in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.RunNow(ctx, actor, j.ID); err != nil {
+			t.Fatal(err)
+		}
+		return s, j
+	}
+	t.Run("deadline", func(t *testing.T) {
+		s, j := setup(t)
+		done := make(chan struct{})
+		go func() { settle(s); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			s.Shutdown()
+			t.Fatal("run never ended")
+		}
+		if r := runsOf(t, s, j.ID)[0]; r.Status != "failed" || r.Reason != "runner not responding" {
+			t.Fatalf("run = %+v", r)
+		}
+	})
+	t.Run("shutdown", func(t *testing.T) {
+		s, j := setup(t)
+		s.Shutdown()
+		if r := runsOf(t, s, j.ID)[0]; r.Status != "interrupted" || r.Reason != "app shutting down" {
+			t.Fatalf("run = %+v", r)
+		}
+	})
 }
