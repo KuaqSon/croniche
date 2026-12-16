@@ -1,0 +1,505 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/KuaqSon/croniche/apps/croniche/internal/runner"
+)
+
+type fakeRunner struct {
+	mu    sync.Mutex
+	calls []runner.Request
+	fn    func(ctx context.Context, req runner.Request, out io.Writer) (runner.Result, error)
+}
+
+func (f *fakeRunner) Run(ctx context.Context, req runner.Request, out io.Writer) (runner.Result, error) {
+	f.mu.Lock()
+	f.calls = append(f.calls, req)
+	f.mu.Unlock()
+	if f.fn == nil {
+		return runner.Result{}, nil
+	}
+	return f.fn(ctx, req, out)
+}
+
+func (f *fakeRunner) count() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.calls)
+}
+
+func withRunner(s *Service, fn func(ctx context.Context, req runner.Request, out io.Writer) (runner.Result, error)) *fakeRunner {
+	f := &fakeRunner{fn: fn}
+	s.runner = f
+	return f
+}
+
+// settle waits for every started run to finish; it must not race with new starts.
+func settle(s *Service) { s.wg.Wait() }
+
+func runsOf(t *testing.T, s *Service, jobID int64) []Run {
+	t.Helper()
+	r, err := s.ListRuns(ctx, jobID, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func TestRunStatuses(t *testing.T) {
+	cases := []struct {
+		name         string
+		res          runner.Result
+		err          error
+		status, why  string
+		wantExitCode bool
+	}{
+		{"success", runner.Result{}, nil, "success", "", true},
+		{"nonzero", runner.Result{ExitCode: 3}, nil, "failed", "", true},
+		{"timeout", runner.Result{ExitCode: 143, TimedOut: true}, nil, "timeout", "", true},
+		{"start error", runner.Result{ExitCode: -1, Error: "no such dir"}, nil, "failed", "no such dir", true},
+		{"unavailable", runner.Result{}, runner.ErrUnavailable, "failed", "runner unavailable", false},
+		{"lost", runner.Result{}, runner.ErrLost, "interrupted", "runner connection lost", false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			s := newTestService(t)
+			j := mustJob(t, s, "j")
+			withRunner(s, func(context.Context, runner.Request, io.Writer) (runner.Result, error) { return c.res, c.err })
+			id, err := s.RunNow(ctx, actor, j.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			settle(s)
+			r := runsOf(t, s, j.ID)
+			if len(r) != 1 || r[0].ID != id {
+				t.Fatalf("runs = %+v", r)
+			}
+			if r[0].Status != c.status || r[0].Reason != c.why || r[0].Trigger != "manual" {
+				t.Fatalf("got %+v", r[0])
+			}
+			if (r[0].ExitCode != nil) != c.wantExitCode || r[0].FinishedAt == nil {
+				t.Fatalf("exit/finished: %+v", r[0])
+			}
+		})
+	}
+}
+
+func TestRunReceivesOnlyAssignedVariables(t *testing.T) {
+	s := newTestService(t)
+	a, _ := s.CreateVariable(ctx, actor, VariableInput{Name: "A", Kind: "plain", Value: str("a1")})
+	b, _ := s.CreateVariable(ctx, actor, VariableInput{Name: "B", Kind: "secret", Value: str("shared-b")})
+	s.CreateVariable(ctx, actor, VariableInput{Name: "C", Kind: "plain", Value: str("c1")})
+	in := goodJob("j")
+	in.VariableIDs = []int64{a.ID, b.ID}
+	in.Env = map[string]string{"B": "job"}
+	j, err := s.CreateJob(ctx, actor, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := withRunner(s, nil)
+	s.RunNow(ctx, actor, j.ID)
+	settle(s)
+	env := f.calls[0].Env
+	if len(env) != 2 || env["A"] != "a1" || env["B"] != "job" {
+		t.Fatalf("env = %v", env)
+	}
+	if f.calls[0].Command != j.Command || f.calls[0].TimeoutSec != 60 {
+		t.Fatalf("req = %+v", f.calls[0])
+	}
+	s.UpdateVariable(ctx, actor, a.ID, VariableInput{Name: "A", Kind: "plain", Value: str("a2")})
+	s.RunNow(ctx, actor, j.ID)
+	settle(s)
+	if got := f.calls[1].Env["A"]; got != "a2" {
+		t.Fatalf("A = %q", got)
+	}
+}
+
+func TestRunLogMasked(t *testing.T) {
+	s := newTestService(t)
+	v, _ := s.CreateVariable(ctx, actor, VariableInput{Name: "PW", Kind: "secret", Value: str("hunter2")})
+	in := goodJob("j")
+	in.VariableIDs = []int64{v.ID}
+	j, _ := s.CreateJob(ctx, actor, in)
+	withRunner(s, func(_ context.Context, _ runner.Request, out io.Writer) (runner.Result, error) {
+		out.Write([]byte("pw=hunt"))
+		out.Write([]byte("er2 done\n"))
+		return runner.Result{}, nil
+	})
+	id, _ := s.RunNow(ctx, actor, j.ID)
+	settle(s)
+	rc, err := s.OpenRunLog(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rc.Close()
+	b, _ := io.ReadAll(rc)
+	if string(b) != "pw=*** done\n" {
+		t.Fatalf("log = %q", b)
+	}
+	r := runsOf(t, s, j.ID)[0]
+	if r.LogBytes != int64(len(b)) {
+		t.Fatalf("LogBytes = %d", r.LogBytes)
+	}
+	rel := filepath.Join("logs", "1", "1.log")
+	var p string
+	s.db.QueryRow(`SELECT log_path FROM runs WHERE id=?`, id).Scan(&p)
+	if p != rel {
+		t.Fatalf("log_path = %q", p)
+	}
+}
+
+func TestSecretThatCannotBeDecrypted(t *testing.T) {
+	s := newTestService(t)
+	v, _ := s.CreateVariable(ctx, actor, VariableInput{Name: "PW", Kind: "secret", Value: str("hunter2")})
+	in := goodJob("j")
+	in.VariableIDs = []int64{v.ID}
+	j, _ := s.CreateJob(ctx, actor, in)
+	mustExec(t, s, `UPDATE variables SET value=? WHERE id=?`, []byte("garbage-garbage-garbage-garbage"), v.ID)
+	f := withRunner(s, nil)
+	if _, err := s.RunNow(ctx, actor, j.ID); err != nil {
+		t.Fatal(err)
+	}
+	settle(s)
+	r := runsOf(t, s, j.ID)[0]
+	if f.count() != 0 || r.Status != "failed" || !strings.Contains(r.Reason, "PW") || r.FinishedAt == nil {
+		t.Fatalf("calls=%d run=%+v", f.count(), r)
+	}
+}
+
+func TestFireSkipsWhileRunning(t *testing.T) {
+	s := newTestService(t)
+	j := mustJob(t, s, "j")
+	started, release := make(chan struct{}), make(chan struct{})
+	f := withRunner(s, func(context.Context, runner.Request, io.Writer) (runner.Result, error) {
+		close(started)
+		<-release
+		return runner.Result{}, nil
+	})
+	t1 := time.Date(2026, 1, 2, 3, 5, 0, 0, time.UTC)
+	t2 := t1.Add(5 * time.Minute)
+	s.Fire(j.ID, t1)
+	<-started
+	s.Fire(j.ID, t2)
+	if _, err := s.RunNow(ctx, actor, j.ID); !errors.Is(err, ErrJobRunning) {
+		t.Fatalf("RunNow err = %v", err)
+	}
+	r := runsOf(t, s, j.ID)
+	if len(r) != 2 {
+		t.Fatalf("runs = %+v", r)
+	}
+	var sk Run
+	for _, x := range r {
+		if x.Status == "skipped" {
+			sk = x
+		}
+	}
+	if sk.Trigger != "schedule" || sk.FinishedAt == nil || !sk.FinishedAt.Equal(sk.StartedAt) || !sk.ScheduledAt.Equal(t2) {
+		t.Fatalf("skipped = %+v", sk)
+	}
+	close(release)
+	settle(s)
+	if f.count() != 1 {
+		t.Fatalf("runner calls = %d", f.count())
+	}
+	got, _ := s.GetJob(ctx, j.ID)
+	if !got.LastScheduledAt.Equal(t2) || !got.UpdatedAt.Equal(j.UpdatedAt) {
+		t.Fatalf("last=%v updated=%v", got.LastScheduledAt, got.UpdatedAt)
+	}
+}
+
+func TestFireSameInstantOnce(t *testing.T) {
+	s := newTestService(t)
+	j := mustJob(t, s, "j")
+	f := withRunner(s, nil)
+	at := time.Date(2026, 1, 2, 3, 5, 0, 0, time.UTC)
+	s.Fire(j.ID, at)
+	settle(s)
+	s.Fire(j.ID, at)
+	settle(s)
+	if n := len(runsOf(t, s, j.ID)); n != 1 || f.count() != 1 {
+		t.Fatalf("runs=%d calls=%d", n, f.count())
+	}
+	s.Fire(j.ID, at.Add(-time.Hour)) // never moves last_scheduled_at back
+	settle(s)
+	got, _ := s.GetJob(ctx, j.ID)
+	if !got.LastScheduledAt.Equal(at) {
+		t.Fatalf("last = %v", got.LastScheduledAt)
+	}
+}
+
+func TestFireIgnoresDisabledOrDeleted(t *testing.T) {
+	s := newTestService(t)
+	j := mustJob(t, s, "j")
+	f := withRunner(s, nil)
+	s.SetEnabled(ctx, actor, []int64{j.ID}, false)
+	s.Fire(j.ID, time.Now())
+	s.Fire(9999, time.Now())
+	settle(s)
+	if n := len(runsOf(t, s, j.ID)); n != 0 || f.count() != 0 {
+		t.Fatalf("runs=%d calls=%d", n, f.count())
+	}
+	if _, err := s.RunNow(ctx, actor, j.ID); err != nil {
+		t.Fatal(err)
+	}
+	settle(s)
+	if f.count() != 1 {
+		t.Fatal("manual run of a disabled job must run")
+	}
+	if _, err := s.RunNow(ctx, actor, 9999); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestRunNowAudited(t *testing.T) {
+	s := newTestService(t)
+	j := mustJob(t, s, "j")
+	withRunner(s, nil)
+	s.RunNow(ctx, actor, j.ID)
+	settle(s)
+	if auditCount(t, s, "job.run") != 1 {
+		t.Fatal("missing job.run audit")
+	}
+}
+
+func TestLogFailureKeepsResult(t *testing.T) {
+	s := newTestService(t)
+	j := mustJob(t, s, "j")
+	os.MkdirAll(filepath.Join(s.dir, "logs"), 0o700)
+	os.WriteFile(filepath.Join(s.dir, "logs", "1"), nil, 0o600) // a file where the job's log dir must go
+	withRunner(s, func(_ context.Context, _ runner.Request, out io.Writer) (runner.Result, error) {
+		out.Write([]byte("hi"))
+		return runner.Result{}, nil
+	})
+	s.RunNow(ctx, actor, j.ID)
+	settle(s)
+	r := runsOf(t, s, j.ID)[0]
+	if r.Status != "success" || r.Reason != "log write failed" {
+		t.Fatalf("run = %+v", r)
+	}
+	// a run that already has a reason gets the log note appended
+	s.runner = &fakeRunner{fn: func(_ context.Context, _ runner.Request, out io.Writer) (runner.Result, error) {
+		out.Write([]byte("hi"))
+		return runner.Result{ExitCode: -1, Error: "boom"}, nil
+	}}
+	s.RunNow(ctx, actor, j.ID)
+	settle(s)
+	if r := runsOf(t, s, j.ID)[0]; r.Reason != "boom; log write failed" {
+		t.Fatalf("reason = %q", r.Reason)
+	}
+}
+
+func TestOpenRunLog(t *testing.T) {
+	s := newTestService(t)
+	j := mustJob(t, s, "j")
+	withRunner(s, func(_ context.Context, _ runner.Request, out io.Writer) (runner.Result, error) {
+		out.Write([]byte("x"))
+		return runner.Result{}, nil
+	})
+	id, _ := s.RunNow(ctx, actor, j.ID)
+	settle(s)
+	os.Remove(filepath.Join(s.dir, "logs", "1", "1.log"))
+	if _, err := s.OpenRunLog(ctx, id); !errors.Is(err, ErrLogGone) {
+		t.Fatalf("err = %v", err)
+	}
+	if _, err := s.OpenRunLog(ctx, 999); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("err = %v", err)
+	}
+	withRunner(s, nil)
+	id, _ = s.RunNow(ctx, actor, j.ID)
+	settle(s)
+	rc, err := s.OpenRunLog(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rc.Close()
+	if b, _ := io.ReadAll(rc); len(b) != 0 {
+		t.Fatalf("log = %q", b)
+	}
+}
+
+func TestRecordMissed(t *testing.T) {
+	s := newTestService(t) // now = 03:04:05
+	j := mustJob(t, s, "j")
+	off := mustJob(t, s, "off")
+	s.SetEnabled(ctx, actor, []int64{off.ID}, false)
+	base := time.Date(2026, 1, 2, 2, 52, 5, 0, time.UTC)
+	mustExec(t, s, `UPDATE jobs SET last_scheduled_at=?`, ms(base))
+	if err := s.RecordMissed(ctx); err != nil {
+		t.Fatal(err)
+	}
+	r := runsOf(t, s, j.ID)
+	if len(r) != 1 || r[0].Status != "missed" || r[0].MissedCount != 2 || r[0].Trigger != "schedule" || r[0].FinishedAt == nil {
+		t.Fatalf("runs = %+v", r)
+	}
+	if want := time.Date(2026, 1, 2, 3, 0, 0, 0, time.UTC); !r[0].ScheduledAt.Equal(want) {
+		t.Fatalf("scheduled_at = %v", r[0].ScheduledAt)
+	}
+	s.RecordMissed(ctx)
+	if n := len(runsOf(t, s, j.ID)); n != 1 {
+		t.Fatalf("runs = %d", n)
+	}
+	if n := len(runsOf(t, s, off.ID)); n != 0 {
+		t.Fatalf("disabled job runs = %d", n)
+	}
+}
+
+func TestRecoverRuns(t *testing.T) {
+	s := newTestService(t)
+	j := mustJob(t, s, "j")
+	mustExec(t, s, `INSERT INTO runs(job_id,trigger,started_at,status) VALUES(?,?,?,?)`, j.ID, "manual", ms(s.now()), "running")
+	if err := s.RecoverRuns(ctx); err != nil {
+		t.Fatal(err)
+	}
+	r := runsOf(t, s, j.ID)[0]
+	if r.Status != "interrupted" || r.Reason != "app restarted" || r.FinishedAt == nil {
+		t.Fatalf("run = %+v", r)
+	}
+}
+
+func TestShutdownInterrupts(t *testing.T) {
+	s := newTestService(t)
+	j := mustJob(t, s, "j")
+	started := make(chan struct{})
+	f := withRunner(s, func(ctx context.Context, _ runner.Request, _ io.Writer) (runner.Result, error) {
+		close(started)
+		<-ctx.Done()
+		return runner.Result{}, ctx.Err()
+	})
+	s.Fire(j.ID, time.Date(2026, 1, 2, 3, 5, 0, 0, time.UTC))
+	<-started
+	s.Shutdown()
+	r := runsOf(t, s, j.ID)
+	if len(r) != 1 || r[0].Status != "interrupted" || r[0].Reason != "app shutting down" || r[0].FinishedAt == nil {
+		t.Fatalf("runs = %+v", r)
+	}
+	s.Fire(j.ID, time.Date(2026, 1, 2, 3, 10, 0, 0, time.UTC))
+	if _, err := s.RunNow(ctx, actor, j.ID); err == nil {
+		t.Fatal("RunNow after Shutdown must fail")
+	}
+	if n := len(runsOf(t, s, j.ID)); n != 1 || f.count() != 1 {
+		t.Fatalf("runs=%d calls=%d", n, f.count())
+	}
+}
+
+func TestShutdownKeepsRealResult(t *testing.T) {
+	s := newTestService(t)
+	j := mustJob(t, s, "j")
+	started := make(chan struct{})
+	withRunner(s, func(ctx context.Context, _ runner.Request, _ io.Writer) (runner.Result, error) {
+		close(started)
+		<-ctx.Done()
+		return runner.Result{ExitCode: 143}, nil
+	})
+	s.RunNow(ctx, actor, j.ID)
+	<-started
+	s.Shutdown()
+	if r := runsOf(t, s, j.ID)[0]; r.Status != "failed" {
+		t.Fatalf("run = %+v", r)
+	}
+}
+
+func TestShutdownRacesStarts(t *testing.T) {
+	s := newTestService(t)
+	j := mustJob(t, s, "j")
+	withRunner(s, func(ctx context.Context, _ runner.Request, _ io.Writer) (runner.Result, error) {
+		<-ctx.Done()
+		return runner.Result{}, ctx.Err()
+	})
+	var wg sync.WaitGroup
+	for i := range 20 {
+		wg.Add(2)
+		go func() { defer wg.Done(); s.Fire(j.ID, time.Unix(int64(1000+i*60), 0)) }()
+		go func() { defer wg.Done(); s.RunNow(ctx, actor, j.ID) }()
+	}
+	s.Shutdown()
+	wg.Wait()
+	for _, r := range runsOf(t, s, j.ID) {
+		if r.Status == "running" {
+			t.Fatalf("run left running: %+v", r)
+		}
+	}
+}
+
+func TestDeleteRunningJobRefused(t *testing.T) {
+	s := newTestService(t)
+	j := mustJob(t, s, "j")
+	started, release := make(chan struct{}), make(chan struct{})
+	withRunner(s, func(context.Context, runner.Request, io.Writer) (runner.Result, error) {
+		close(started)
+		<-release
+		return runner.Result{}, nil
+	})
+	s.RunNow(ctx, actor, j.ID)
+	<-started
+	if err := s.DeleteJob(ctx, actor, j.ID); !errors.Is(err, ErrJobRunning) {
+		t.Fatalf("err = %v", err)
+	}
+	close(release)
+	settle(s)
+	if _, err := s.GetJob(ctx, j.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteJob(ctx, actor, j.ID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDeleteJobRemovesLogs(t *testing.T) {
+	s := newTestService(t)
+	j := mustJob(t, s, "j")
+	withRunner(s, func(_ context.Context, _ runner.Request, out io.Writer) (runner.Result, error) {
+		out.Write([]byte("x"))
+		return runner.Result{}, nil
+	})
+	s.RunNow(ctx, actor, j.ID)
+	settle(s)
+	dir := filepath.Join(s.dir, "logs", "1")
+	if _, err := os.Stat(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteJob(ctx, actor, j.ID); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	s.db.QueryRow(`SELECT COUNT(*) FROM runs`).Scan(&n)
+	if _, err := os.Stat(dir); !os.IsNotExist(err) || n != 0 {
+		t.Fatalf("stat err=%v runs=%d", err, n)
+	}
+	if auditCount(t, s, "job.run") != 1 || auditCount(t, s, "job.delete") != 1 {
+		t.Fatal("audit rows must stay")
+	}
+}
+
+func TestDeleteRacesFire(t *testing.T) {
+	s := newTestService(t)
+	j := mustJob(t, s, "j")
+	withRunner(s, nil)
+	var wg sync.WaitGroup
+	for i := range 10 {
+		wg.Add(2)
+		go func() { defer wg.Done(); s.Fire(j.ID, time.Unix(int64(1000+i*60), 0)) }()
+		go func() { defer wg.Done(); s.RunNow(ctx, actor, j.ID) }()
+	}
+	err := s.DeleteJob(ctx, actor, j.ID)
+	wg.Wait()
+	settle(s)
+	if err != nil && !errors.Is(err, ErrJobRunning) {
+		t.Fatal(err)
+	}
+	if err == nil {
+		var n int
+		s.db.QueryRow(`SELECT COUNT(*) FROM runs`).Scan(&n)
+		if n != 0 {
+			t.Fatalf("runs left after delete: %d", n)
+		}
+	}
+}

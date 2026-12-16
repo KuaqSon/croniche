@@ -6,9 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -290,9 +293,18 @@ func (s *Service) UpdateJob(ctx context.Context, a Actor, id int64, in JobInput)
 	return out, s.notify(out)
 }
 
+// DeleteJob refuses a job that is running; while it deletes, no run of the job can start.
 func (s *Service) DeleteJob(ctx context.Context, a Actor, id int64) error {
 	s.jobMu.Lock()
 	defer s.jobMu.Unlock()
+	s.runMu.Lock()
+	if _, ok := s.busy[id]; ok {
+		s.runMu.Unlock()
+		return ErrJobRunning
+	}
+	s.busy[id] = true
+	s.runMu.Unlock()
+	defer s.release(id)
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
 		old, err := loadJob(tx, id)
 		if err != nil {
@@ -303,10 +315,16 @@ func (s *Service) DeleteJob(ctx context.Context, a Actor, id int64) error {
 		}
 		return s.audit(tx, a, "job.delete", jobTarget(id), jobAudit(old), nil)
 	})
-	if err == nil && s.sched != nil {
+	if err != nil {
+		return err
+	}
+	if err := os.RemoveAll(filepath.Join(s.dir, "logs", strconv.FormatInt(id, 10))); err != nil {
+		slog.Error("remove job logs", "job", id, "err", err)
+	}
+	if s.sched != nil {
 		s.sched.Remove(id)
 	}
-	return err
+	return nil
 }
 
 // SetEnabled changes all jobs in one transaction; jobs already in the requested state are left alone.

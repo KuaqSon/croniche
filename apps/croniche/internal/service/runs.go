@@ -1,0 +1,422 @@
+package service
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/KuaqSon/croniche/apps/croniche/internal/runlog"
+	"github.com/KuaqSon/croniche/apps/croniche/internal/runner"
+	"github.com/KuaqSon/croniche/apps/croniche/internal/schedule"
+	"github.com/KuaqSon/croniche/apps/croniche/internal/secret"
+)
+
+type Run struct {
+	ID, JobID               int64
+	Trigger, Status, Reason string
+	ScheduledAt, FinishedAt *time.Time
+	StartedAt               time.Time
+	ExitCode                *int
+	MissedCount             int
+	LogBytes                int64
+}
+
+type claimResult int
+
+const (
+	claimed  claimResult = iota // the caller now owns the job and must release it
+	busy                        // another run is in flight
+	rejected                    // shutting down or being deleted
+)
+
+// claim reserves the job for a run. For claimed and busy it also counts the
+// caller in wg, which the caller must Done. Add happens under runMu while not
+// closing, so it cannot race with Shutdown's Wait.
+func (s *Service) claim(id int64) claimResult {
+	s.runMu.Lock()
+	defer s.runMu.Unlock()
+	if s.closing {
+		return rejected
+	}
+	deleting, present := s.busy[id]
+	switch {
+	case deleting:
+		return rejected
+	case present:
+		s.wg.Add(1)
+		return busy
+	}
+	s.busy[id] = false
+	s.wg.Add(1)
+	return claimed
+}
+
+func (s *Service) release(id int64) {
+	s.runMu.Lock()
+	delete(s.busy, id)
+	s.runMu.Unlock()
+}
+
+// Fire starts a scheduled run and returns at once. A job that is still running
+// gets a skipped row instead; a disabled or deleted job gets nothing.
+func (s *Service) Fire(jobID int64, scheduledAt time.Time) {
+	switch s.claim(jobID) {
+	case claimed:
+		go func() {
+			defer s.wg.Done()
+			defer s.release(jobID)
+			l, ok, err := s.begin(s.runCtx, jobID, "schedule", &scheduledAt, nil)
+			if err != nil {
+				slog.Error("start scheduled run", "job", jobID, "err", err)
+			} else if ok {
+				s.execute(jobID, l)
+			}
+		}()
+	case busy:
+		defer s.wg.Done()
+		if err := s.recordSkipped(jobID, scheduledAt); err != nil {
+			slog.Error("record skipped run", "job", jobID, "err", err)
+		}
+	}
+}
+
+// RunNow starts a manual run, even for a disabled job, and returns its id once it is recorded.
+func (s *Service) RunNow(ctx context.Context, a Actor, jobID int64) (int64, error) {
+	switch s.claim(jobID) {
+	case busy:
+		s.wg.Done()
+		return 0, ErrJobRunning
+	case rejected:
+		s.runMu.Lock()
+		closing := s.closing
+		s.runMu.Unlock()
+		if closing {
+			return 0, ErrShuttingDown
+		}
+		return 0, ErrJobRunning
+	}
+	l, ok, err := s.begin(ctx, jobID, "manual", nil, &a)
+	if err != nil || !ok {
+		s.release(jobID)
+		s.wg.Done()
+		return 0, err
+	}
+	go func() {
+		defer s.wg.Done()
+		defer s.release(jobID)
+		s.execute(jobID, l)
+	}()
+	return l.runID, nil
+}
+
+type launch struct {
+	runID   int64
+	req     runner.Request
+	secrets []string
+}
+
+type varValue struct {
+	name, kind string
+	raw        []byte
+}
+
+// begin loads the job with its variables and records the run in one transaction.
+// ok is false when there is nothing to execute: a disabled job on a schedule, a
+// repeated scheduled instant, or a run recorded as failed before it started.
+func (s *Service) begin(ctx context.Context, id int64, trigger string, at *time.Time, a *Actor) (l launch, ok bool, err error) {
+	err = s.inTx(ctx, func(tx *sql.Tx) error {
+		job, err := loadJob(tx, id)
+		if err != nil {
+			return err
+		}
+		if trigger == "schedule" && !job.Enabled {
+			return nil
+		}
+		vars, err := jobVariables(tx, id)
+		if err != nil {
+			return err
+		}
+		env := map[string]string{}
+		var secrets []string
+		status, reason := "running", ""
+		for _, v := range vars {
+			val := string(v.raw)
+			if v.kind == "secret" {
+				plain, err := s.box.Open(v.raw)
+				if err != nil {
+					status, reason = "failed", "cannot decrypt secret "+v.name
+					break
+				}
+				val = string(plain)
+				secrets = append(secrets, val)
+			}
+			env[v.name] = val
+		}
+		for k, v := range job.Env {
+			env[k] = v
+		}
+		runID, inserted, err := insertRun(tx, id, trigger, at, status, reason, ms(s.now()), 0)
+		if err != nil || !inserted {
+			return err
+		}
+		if at != nil {
+			if err := advance(tx, id, *at); err != nil {
+				return err
+			}
+		}
+		if a != nil {
+			if err := s.audit(tx, *a, "job.run", jobTarget(id), nil, map[string]any{"run_id": runID}); err != nil {
+				return err
+			}
+		}
+		if status == "running" {
+			ok = true
+			l = launch{runID: runID, secrets: secrets, req: runner.Request{
+				Command: job.Command, Workdir: job.Workdir, Env: env, TimeoutSec: job.TimeoutSec}}
+		}
+		return nil
+	})
+	if errors.Is(err, ErrNotFound) && trigger == "schedule" {
+		err = nil
+	}
+	return l, ok, err
+}
+
+func jobVariables(tx *sql.Tx, jobID int64) ([]varValue, error) {
+	rows, err := tx.Query(`SELECT name,kind,value FROM variables WHERE id IN
+		(SELECT variable_id FROM job_variables WHERE job_id=?) ORDER BY name`, jobID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []varValue
+	for rows.Next() {
+		var v varValue
+		if err := rows.Scan(&v.name, &v.kind, &v.raw); err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
+// insertRun adds a row; inserted is false when the scheduled instant already has one.
+func insertRun(tx *sql.Tx, jobID int64, trigger string, at *time.Time, status, reason string, now int64, missed int) (id int64, inserted bool, err error) {
+	var sched, finished any
+	if at != nil {
+		sched = ms(*at)
+	}
+	if status != "running" {
+		finished = now
+	}
+	res, err := tx.Exec(`INSERT INTO runs(job_id,trigger,scheduled_at,started_at,finished_at,status,reason,missed_count)
+		VALUES(?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`, jobID, trigger, sched, now, finished, status, reason, missed)
+	if err != nil {
+		return 0, false, err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return 0, false, err
+	}
+	id, err = res.LastInsertId()
+	return id, err == nil, err
+}
+
+// advance moves last_scheduled_at forward only; updated_at is not touched.
+func advance(tx *sql.Tx, jobID int64, t time.Time) error {
+	_, err := tx.Exec(`UPDATE jobs SET last_scheduled_at=max(last_scheduled_at,?) WHERE id=?`, ms(t), jobID)
+	return err
+}
+
+func (s *Service) recordSkipped(id int64, at time.Time) error {
+	return s.inTx(s.runCtx, func(tx *sql.Tx) error {
+		job, err := loadJob(tx, id)
+		if errors.Is(err, ErrNotFound) || (err == nil && !job.Enabled) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if _, _, err := insertRun(tx, id, "schedule", &at, "skipped", "previous run still running", ms(s.now()), 0); err != nil {
+			return err
+		}
+		return advance(tx, id, at)
+	})
+}
+
+// execute runs the job and records the outcome. The job stays reserved by the caller until it returns.
+func (s *Service) execute(jobID int64, l launch) {
+	rel := filepath.Join("logs", strconv.FormatInt(jobID, 10), strconv.FormatInt(l.runID, 10)+".log")
+	lw := runlog.New(filepath.Join(s.dir, rel), runlog.MaxBytes)
+	m := secret.NewMasker(lw, l.secrets)
+	res, err := s.runner.Run(s.runCtx, l.req, m)
+	m.Close() // flush the masker's tail into the writer before closing it
+	lw.Close()
+
+	var status, reason string
+	var exit *int
+	switch {
+	case err == nil:
+		exit = &res.ExitCode
+		switch {
+		case res.Error != "":
+			status, reason = "failed", res.Error
+		case res.TimedOut:
+			status = "timeout"
+		case res.ExitCode == 0:
+			status = "success"
+		default:
+			status = "failed"
+		}
+	case errors.Is(err, runner.ErrUnavailable):
+		status, reason = "failed", "runner unavailable"
+	case errors.Is(err, runner.ErrLost):
+		status, reason = "interrupted", "runner connection lost"
+	case s.runCtx.Err() != nil:
+		status, reason = "interrupted", "app shutting down"
+	default:
+		status, reason = "failed", err.Error()
+	}
+	if lw.Err() != nil {
+		slog.Error("write run log", "run", l.runID, "err", lw.Err())
+		if reason != "" {
+			reason += "; "
+		}
+		reason += "log write failed"
+	}
+	path := ""
+	if lw.Size() > 0 {
+		path = rel
+	}
+	// not the run context: it may already be cancelled
+	_, uerr := s.db.ExecContext(context.Background(),
+		`UPDATE runs SET status=?,reason=?,exit_code=?,finished_at=max(?,started_at),log_path=?,log_bytes=? WHERE id=?`,
+		status, reason, exit, ms(s.now()), path, lw.Size(), l.runID)
+	if uerr != nil {
+		slog.Error("record run result", "run", l.runID, "status", status, "err", uerr)
+	}
+}
+
+// Shutdown stops new runs, cancels the ones in flight and waits for them to be recorded.
+func (s *Service) Shutdown() {
+	s.runMu.Lock()
+	s.closing = true
+	s.runMu.Unlock()
+	s.cancel()
+	s.wg.Wait()
+}
+
+// RecoverRuns marks runs left running by a previous process as interrupted.
+func (s *Service) RecoverRuns(ctx context.Context) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE runs SET status='interrupted',reason='app restarted',
+		finished_at=max(?,started_at) WHERE status='running'`, ms(s.now()))
+	return err
+}
+
+// RecordMissed adds one missed row per enabled job whose schedule fired while the app was off.
+func (s *Service) RecordMissed(ctx context.Context) error {
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`SELECT ` + jobCols + ` FROM jobs WHERE enabled=1`)
+		if err != nil {
+			return err
+		}
+		var jobs []Job
+		for rows.Next() {
+			j, err := scanJob(rows)
+			if err != nil {
+				rows.Close()
+				return err
+			}
+			jobs = append(jobs, j)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		now := s.now()
+		for _, j := range jobs {
+			n, last, err := schedule.Missed(j.Schedule, j.Timezone, j.LastScheduledAt, now)
+			if err != nil {
+				slog.Error("count missed runs", "job", j.ID, "err", err)
+				continue
+			}
+			if n == 0 {
+				continue
+			}
+			if _, _, err := insertRun(tx, j.ID, "schedule", &last, "missed", "", ms(now), n); err != nil {
+				return err
+			}
+			if err := advance(tx, j.ID, last); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// ListRuns returns a job's runs, newest first; limit <= 0 means no limit.
+func (s *Service) ListRuns(ctx context.Context, jobID int64, limit, offset int) ([]Run, error) {
+	if limit <= 0 {
+		limit = -1
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT id,job_id,trigger,status,reason,scheduled_at,started_at,finished_at,exit_code,missed_count,log_bytes
+		FROM runs WHERE job_id=? ORDER BY started_at DESC, id DESC LIMIT ? OFFSET ?`, jobID, limit, offset)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Run{}
+	for rows.Next() {
+		var r Run
+		var sched, fin, exit sql.NullInt64
+		var started int64
+		if err := rows.Scan(&r.ID, &r.JobID, &r.Trigger, &r.Status, &r.Reason, &sched, &started, &fin, &exit, &r.MissedCount, &r.LogBytes); err != nil {
+			return nil, err
+		}
+		r.StartedAt = fromMS(started)
+		if sched.Valid {
+			t := fromMS(sched.Int64)
+			r.ScheduledAt = &t
+		}
+		if fin.Valid {
+			t := fromMS(fin.Int64)
+			r.FinishedAt = &t
+		}
+		if exit.Valid {
+			e := int(exit.Int64)
+			r.ExitCode = &e
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// OpenRunLog opens a run's log. A run that printed nothing yields an empty reader.
+func (s *Service) OpenRunLog(ctx context.Context, runID int64) (io.ReadCloser, error) {
+	var rel string
+	err := s.db.QueryRowContext(ctx, `SELECT log_path FROM runs WHERE id=?`, runID).Scan(&rel)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if rel == "" {
+		return io.NopCloser(strings.NewReader("")), nil
+	}
+	f, err := os.Open(filepath.Join(s.dir, rel))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, ErrLogGone
+	}
+	if err != nil {
+		return nil, fmt.Errorf("open run log: %w", err)
+	}
+	return f, nil
+}

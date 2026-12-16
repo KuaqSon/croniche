@@ -31,6 +31,14 @@ type Service struct {
 	box    *secret.Box
 	runner Runner
 	now    func() time.Time
+	dir    string // data directory; run logs live under dir/logs
+
+	runMu   sync.Mutex
+	busy    map[int64]bool // jobs with a run in flight or a delete in progress; true means deleting
+	closing bool
+	wg      sync.WaitGroup // started runs; Add only under runMu while !closing
+	runCtx  context.Context
+	cancel  context.CancelFunc
 
 	jobMu sync.Mutex // held across a job write's commit and its scheduler notification
 	sched Scheduler
@@ -41,7 +49,9 @@ func New(c Config) *Service {
 	if now == nil {
 		now = time.Now
 	}
-	return &Service{db: c.Store.DB, box: c.Box, runner: c.Runner, now: now}
+	runCtx, cancel := context.WithCancel(context.Background())
+	return &Service{db: c.Store.DB, box: c.Box, runner: c.Runner, now: now, dir: c.Store.Dir,
+		busy: map[int64]bool{}, runCtx: runCtx, cancel: cancel}
 }
 
 // Actor is who performed an action: Type is "user" or "token".
@@ -60,6 +70,9 @@ func invalid(field, msg string) error { return &ValidationError{field, msg} }
 var (
 	ErrNotFound      = errors.New("not found")
 	ErrVariableInUse = errors.New("variable is used by a job")
+	ErrJobRunning    = errors.New("job is running")
+	ErrLogGone       = errors.New("run log is no longer available")
+	ErrShuttingDown  = errors.New("app is shutting down")
 )
 
 // ms converts a time to unix milliseconds UTC.
