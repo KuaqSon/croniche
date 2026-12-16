@@ -51,6 +51,15 @@ func auditCount(t *testing.T, s *Service, action string) int {
 	return n
 }
 
+// bigEnv returns n environment values of 64 KiB.
+func bigEnv(n int) map[string]string {
+	env := map[string]string{}
+	for i := range n {
+		env[fmt.Sprintf("E%d", i)] = strings.Repeat("a", 64*1024)
+	}
+	return env
+}
+
 func TestJobValidation(t *testing.T) {
 	s := newTestService(t)
 	mustJob(t, s, "taken")
@@ -75,6 +84,10 @@ func TestJobValidation(t *testing.T) {
 		{"env name", func(i *JobInput) { i.Env = map[string]string{"A-B": "x"} }, "env", false},
 		{"nul command", func(i *JobInput) { i.Command = "a\x00b" }, "command", false},
 		{"nul env", func(i *JobInput) { i.Env = map[string]string{"A": "a\x00"} }, "env", false},
+		{"env value too big", func(i *JobInput) { i.Env = map[string]string{"A": strings.Repeat("a", 64*1024+1)} }, "env", false},
+		{"env value max", func(i *JobInput) { i.Env = map[string]string{"A": strings.Repeat("a", 64*1024)} }, "", true},
+		{"env total too big", func(i *JobInput) { i.Env = bigEnv(33) }, "env", false},
+		{"huge workdir", func(i *JobInput) { i.Workdir = "/" + strings.Repeat("a", maxJobBytes) }, "env", false},
 		{"missing variable", func(i *JobInput) { i.VariableIDs = []int64{999} }, "variable_ids", false},
 	}
 	for i, c := range cases {

@@ -181,6 +181,10 @@ func (s *Service) begin(ctx context.Context, id int64, trigger string, at *time.
 		for k, v := range job.Env {
 			env[k] = v
 		}
+		// checked when the job is saved, but its variables may have grown since
+		if status == "running" && jobBytes(job.Command, job.Workdir, env) > maxJobBytes {
+			status, reason = "failed", jobTooLarge
+		}
 		runID, inserted, err := insertRun(tx, id, trigger, at, status, reason, ms(s.now()), 0)
 		if err != nil || !inserted {
 			return err

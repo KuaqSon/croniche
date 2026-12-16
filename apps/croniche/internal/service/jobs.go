@@ -21,7 +21,10 @@ import (
 const (
 	maxCommandBytes = 100 * 1024 // Linux caps a single argument at 128 KiB
 	maxTimeoutSec   = 7 * 24 * 3600
+	maxJobBytes     = 2 << 20 // command, workdir and environment together; the runner caps the encoded request
 )
+
+const jobTooLarge = "command, working directory, environment and variables must total at most 2 MiB"
 
 var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
@@ -81,6 +84,9 @@ func normalizeJob(in *JobInput) error {
 		if strings.ContainsRune(v, 0) {
 			return invalid("env", "value of "+k+" must not contain NUL bytes")
 		}
+		if len(v) > maxValueBytes {
+			return invalid("env", "value of "+k+" must be at most 64 KiB")
+		}
 	}
 	if in.Env == nil {
 		in.Env = map[string]string{}
@@ -100,15 +106,32 @@ func jobNameTaken(tx *sql.Tx, name string, exceptID int64) (bool, error) {
 	return n > 0, err
 }
 
-func checkVariables(tx *sql.Tx, ids []int64) error {
-	for _, id := range ids {
+// jobBytes is the size of what a job passes to the runner, before encoding.
+func jobBytes(command, workdir string, env map[string]string) int {
+	n := len(command) + len(workdir)
+	for k, v := range env {
+		n += len(k) + len(v)
+	}
+	return n
+}
+
+// checkVariables requires the assigned variables to exist and to fit, together
+// with the rest of the job, in maxJobBytes.
+func checkVariables(tx *sql.Tx, in JobInput) error {
+	total := jobBytes(in.Command, in.Workdir, in.Env)
+	for _, id := range in.VariableIDs {
 		var n int
-		if err := tx.QueryRow(`SELECT COUNT(*) FROM variables WHERE id=?`, id).Scan(&n); err != nil {
-			return err
-		}
-		if n == 0 {
+		err := tx.QueryRow(`SELECT length(name)+length(value) FROM variables WHERE id=?`, id).Scan(&n)
+		if errors.Is(err, sql.ErrNoRows) {
 			return invalid("variable_ids", fmt.Sprintf("variable %d does not exist", id))
 		}
+		if err != nil {
+			return err
+		}
+		total += n
+	}
+	if total > maxJobBytes {
+		return invalid("env", jobTooLarge)
 	}
 	return nil
 }
@@ -214,7 +237,7 @@ func (s *Service) CreateJob(ctx context.Context, a Actor, in JobInput) (Job, err
 		} else if taken {
 			return invalid("name", "already exists")
 		}
-		if err := checkVariables(tx, in.VariableIDs); err != nil {
+		if err := checkVariables(tx, in); err != nil {
 			return err
 		}
 		env, err := json.Marshal(in.Env)
@@ -263,7 +286,7 @@ func (s *Service) UpdateJob(ctx context.Context, a Actor, id int64, in JobInput)
 		} else if taken {
 			return invalid("name", "already exists")
 		}
-		if err := checkVariables(tx, in.VariableIDs); err != nil {
+		if err := checkVariables(tx, in); err != nil {
 			return err
 		}
 		env, err := json.Marshal(in.Env)

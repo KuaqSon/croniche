@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -726,4 +727,93 @@ func TestRunnerThatNeverAnswers(t *testing.T) {
 			t.Fatalf("run = %+v", r)
 		}
 	})
+}
+
+// bigVariables creates n variables of 64 KiB made of c.
+func bigVariables(t *testing.T, s *Service, n int, c string) (ids []int64) {
+	t.Helper()
+	for i := range n {
+		v, err := s.CreateVariable(ctx, actor, VariableInput{Name: fmt.Sprintf("BIG_%d", i), Kind: "plain", Value: str(strings.Repeat(c, maxValueBytes))})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, v.ID)
+	}
+	return ids
+}
+
+func TestLargeJobsWithRealRunner(t *testing.T) {
+	s := newTestService(t)
+	l := listenUnix(t)
+	rctx, cancel := context.WithCancel(ctx)
+	served := make(chan error, 1)
+	go func() { served <- runner.Serve(rctx, l) }()
+	defer func() { cancel(); <-served }()
+	s.runner = runner.Client{Socket: l.Addr().String()}
+
+	run := func(name string, ids []int64, env map[string]string) Run {
+		t.Helper()
+		in := goodJob(name)
+		in.VariableIDs, in.Env = ids, env
+		j, err := s.CreateJob(ctx, actor, in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.RunNow(ctx, actor, j.ID); err != nil {
+			t.Fatal(err)
+		}
+		settle(s)
+		return runsOf(t, s, j.ID)[0]
+	}
+	ids := bigVariables(t, s, 20, "<") // JSON encodes each byte as six
+	if r := run("fits", ids[:10], nil); r.Status != "success" || r.LogBytes != 3 {
+		t.Fatalf("run = %+v", r)
+	}
+	// more than macOS takes in total and, in one entry, more than Linux takes
+	long := map[string]string{strings.Repeat("N", 70000): strings.Repeat("a", maxValueBytes)}
+	if r := run("os limit", ids, long); r.Status != "failed" || !strings.Contains(r.Reason, "argument list too long") {
+		t.Fatalf("status=%s reason=%.200q", r.Status, r.Reason)
+	}
+}
+
+func TestJobTotalSize(t *testing.T) {
+	s := newTestService(t)
+	f := withRunner(s, nil)
+	ids := bigVariables(t, s, 32, "a")
+	in := goodJob("j")
+	in.VariableIDs = ids
+	var ve *ValidationError
+	if _, err := s.CreateJob(ctx, actor, in); !errors.As(err, &ve) {
+		t.Fatalf("create: want ValidationError, got %v", err)
+	}
+	in.VariableIDs = ids[:31]
+	j, err := s.CreateJob(ctx, actor, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in.VariableIDs = ids
+	if _, err := s.UpdateJob(ctx, actor, j.ID, in); !errors.As(err, &ve) {
+		t.Fatalf("update: want ValidationError, got %v", err)
+	}
+
+	// variables that grow after they were assigned
+	small, err := s.CreateVariable(ctx, actor, VariableInput{Name: "GROWS", Kind: "plain", Value: str("x")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	in.VariableIDs = append([]int64{small.ID}, ids[:31]...)
+	if _, err := s.UpdateJob(ctx, actor, j.ID, in); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpdateVariable(ctx, actor, small.ID, VariableInput{Name: "GROWS", Kind: "plain", Value: str(strings.Repeat("x", maxValueBytes))}); err != nil {
+		t.Fatal(err)
+	}
+	id, err := s.RunNow(ctx, actor, j.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settle(s)
+	if r := runsOf(t, s, j.ID)[0]; r.ID != id || r.Status != "failed" || !strings.Contains(r.Reason, "2 MiB") || f.count() != 0 {
+		t.Fatalf("calls=%d run=%+v", f.count(), r)
+	}
 }

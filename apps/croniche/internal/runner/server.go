@@ -13,7 +13,7 @@ import (
 const (
 	requestTimeout = 10 * time.Second
 	shutdownGrace  = time.Second
-	maxRequest     = 1 << 20
+	maxRequest     = 16 << 20 // the app allows 2 MiB per job, and JSON escaping grows it at most 6 times
 )
 
 // writeTimeout bounds flushing output and the result once a job has ended.
