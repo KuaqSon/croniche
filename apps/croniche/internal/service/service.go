@@ -40,6 +40,8 @@ type Service struct {
 	runCtx  context.Context
 	cancel  context.CancelFunc
 
+	cleanupMu sync.Mutex // one cleanup or size check at a time
+
 	jobMu sync.Mutex // held across a job write's commit and its scheduler notification
 	sched Scheduler
 }

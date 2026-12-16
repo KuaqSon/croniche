@@ -318,6 +318,15 @@ func (s *Service) execute(jobID int64, l launch) {
 	if uerr != nil {
 		slog.Error("record run result", "run", l.runID, "status", status, "err", uerr)
 	}
+	// Off the caller's path so the job is released at once; the caller's wg count
+	// is still held, so Add cannot race with Shutdown's Wait.
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		if err := s.trimLogs(context.Background()); err != nil {
+			slog.Error("trim run logs", "err", err)
+		}
+	}()
 }
 
 // Shutdown stops new runs, cancels the ones in flight and waits for them to be recorded.
