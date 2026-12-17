@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"syscall"
 
@@ -57,10 +58,14 @@ func setAdmin(ctx context.Context, dataDir, username string, stdin *os.File, std
 	if err != nil {
 		return err
 	}
+	abs, err := filepath.Abs(dataDir)
+	if err != nil {
+		abs = dataDir
+	}
 	if created {
-		fmt.Fprintf(stderr, "created account %q\n", username)
+		fmt.Fprintf(stderr, "created account %q in %s\n", username, abs)
 	} else {
-		fmt.Fprintf(stderr, "updated account %q; all sessions were logged out\n", username)
+		fmt.Fprintf(stderr, "updated account %q in %s; all sessions were logged out\n", username, abs)
 	}
 	return nil
 }

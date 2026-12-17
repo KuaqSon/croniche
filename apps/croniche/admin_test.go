@@ -43,12 +43,12 @@ func TestAdminCreatesAndResets(t *testing.T) {
 	dir := shortDir(t)
 	args := []string{"admin", "-data", dir, "-username", "admin"}
 	var out bytes.Buffer
-	if code := run(context.Background(), args, pipeIn(t, "first password 1\n"), &out); code != 0 || !strings.Contains(out.String(), `created account "admin"`) {
+	if code := run(context.Background(), args, pipeIn(t, "first password 1\n"), &out); code != 0 || !strings.Contains(out.String(), `created account "admin" in `+dir+"\n") {
 		t.Fatalf("create: exit %d, stderr %q", code, out.String())
 	}
 	out.Reset()
 	if code := run(context.Background(), args, pipeIn(t, "second password 2\n"), &out); code != 0 ||
-		!strings.Contains(out.String(), `updated account "admin"; all sessions were logged out`) {
+		!strings.Contains(out.String(), `updated account "admin" in `+dir+`; all sessions were logged out`) {
 		t.Fatalf("reset: exit %d, stderr %q", code, out.String())
 	}
 	if strings.Contains(out.String(), "second password") {
