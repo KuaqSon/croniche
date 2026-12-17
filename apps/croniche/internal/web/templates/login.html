@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign in - Croniche</title>
+</head>
+<body>
+<main>
+<h1>Croniche</h1>
+{{if .Error}}<p role="alert">{{.Error}}</p>{{end}}
+<form method="post" action="/login">
+<p><label for="username">Username</label> <input id="username" name="username" autocomplete="username" maxlength="64" required autofocus></p>
+<p><label for="password">Password</label> <input id="password" name="password" type="password" autocomplete="current-password" maxlength="1024" required></p>
+<p><button type="submit">Sign in</button></p>
+</form>
+</main>
+</body>
+</html>
