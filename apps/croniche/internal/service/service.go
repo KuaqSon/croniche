@@ -44,6 +44,8 @@ type Service struct {
 
 	cleanupMu sync.Mutex // one cleanup or size check at a time
 
+	hashSlot chan struct{} // holds a token while a password is being hashed: one at a time
+
 	jobMu sync.Mutex // held across a job write's commit and its scheduler notification
 	sched Scheduler
 }
@@ -55,10 +57,12 @@ func New(c Config) *Service {
 	}
 	runCtx, cancel := context.WithCancel(context.Background())
 	return &Service{db: c.Store.DB, box: c.Box, runner: c.Runner, now: now, dir: c.Store.Dir,
-		runnerMargin: time.Minute, busy: map[int64]busyEntry{}, runCtx: runCtx, cancel: cancel}
+		runnerMargin: time.Minute, busy: map[int64]busyEntry{}, runCtx: runCtx, cancel: cancel,
+		hashSlot: make(chan struct{}, 1)}
 }
 
-// Actor is who performed an action: Type is "user" or "token".
+// Actor is who performed an action: Type is "user" (the signed-in admin),
+// "token" or "cli" (a command run on the host, with ID 0).
 type Actor struct {
 	Type string
 	ID   int64

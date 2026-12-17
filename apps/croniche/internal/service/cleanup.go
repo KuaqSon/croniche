@@ -33,12 +33,14 @@ func (s *Service) removeLog(rel string) error {
 func (s *Service) Cleanup(ctx context.Context) error {
 	s.cleanupMu.Lock()
 	defer s.cleanupMu.Unlock()
+	// A failure here must not stop the log cleanup, so it is joined in at the end.
+	_, sessErr := s.db.ExecContext(ctx, `DELETE FROM sessions WHERE expires_at<=?`, ms(s.now()))
 	st, err := s.GetSettings(ctx)
 	if err != nil {
-		return err
+		return errors.Join(sessErr, err)
 	}
 	cutoff := ms(s.now().Add(-time.Duration(st.RetentionDays) * 24 * time.Hour))
-	return errors.Join(s.deleteOld(ctx, cutoff), s.trim(ctx, st.LogTotalMaxBytes))
+	return errors.Join(sessErr, s.deleteOld(ctx, cutoff), s.trim(ctx, st.LogTotalMaxBytes))
 }
 
 // trimLogs runs only the size check.

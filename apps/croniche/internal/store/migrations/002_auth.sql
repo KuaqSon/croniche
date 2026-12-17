@@ -1,0 +1,7 @@
+CREATE TABLE users (
+  id INTEGER PRIMARY KEY CHECK (id = 1), username TEXT NOT NULL,
+  password_hash TEXT NOT NULL, created_at INTEGER NOT NULL) STRICT;
+CREATE TABLE sessions (
+  token_hash BLOB PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  expires_at INTEGER NOT NULL) STRICT;
