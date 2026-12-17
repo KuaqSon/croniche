@@ -108,11 +108,12 @@ func (s *Service) SetAdmin(ctx context.Context, username, password string) (crea
 		if _, err := tx.ExecContext(ctx, `DELETE FROM sessions`); err != nil {
 			return err
 		}
-		after := map[string]string{"username": username}
 		if created {
-			return s.audit(tx, cliActor, "user.create", adminTarget, nil, after)
+			return s.audit(tx, cliActor, "user.create", adminTarget, nil, map[string]any{"username": username})
 		}
-		return s.audit(tx, cliActor, "user.update", adminTarget, map[string]string{"username": old}, after)
+		// The flag shows a reset even when the username is unchanged.
+		return s.audit(tx, cliActor, "user.update", adminTarget, map[string]string{"username": old},
+			map[string]any{"username": username, "password_changed": true})
 	})
 	return created && err == nil, err
 }

@@ -74,6 +74,9 @@ func TestSetAdminReset(t *testing.T) {
 	if _, _, err := s.Login(ctx, "root2", "another password"); err != nil {
 		t.Fatalf("new credentials: %v", err)
 	}
+	if a := allAudit(t, s); !strings.Contains(a, `user.update|user:1|{"username":"admin"}|{"password_changed":true,"username":"root2"}`) {
+		t.Fatalf("audit lacks the password change: %s", a)
+	}
 	var n, created1 int64
 	mustQuery(t, s, &n, `SELECT COUNT(*) FROM users`)
 	mustQuery(t, s, &created1, `SELECT created_at FROM users`)
@@ -250,5 +253,25 @@ func TestLoginReleasesHashMemory(t *testing.T) {
 	runtime.ReadMemStats(&m)
 	if held := m.HeapSys - m.HeapReleased; held > argonMemory*1024 {
 		t.Errorf("%d MiB held by the heap after 5 logins, want under %d", held>>20, argonMemory>>10)
+	}
+}
+
+func TestLoginRefusedWhenPasswordResetWhileHashing(t *testing.T) {
+	s := newAdmin(t)
+	orig := argon2Key
+	defer func() { argon2Key = orig }()
+	argon2Key = func(p, salt []byte, time, mem uint32, threads uint8, l uint32) []byte {
+		// Login holds the hash slot here, so change the row directly instead of calling SetAdmin.
+		mustExec(t, s, `UPDATE users SET password_hash=? WHERE id=1`, "reset-while-hashing")
+		return orig(p, salt, time, mem, threads, l)
+	}
+	before := allAudit(t, s)
+	if _, _, err := s.Login(ctx, "admin", pw); !errors.Is(err, ErrBadLogin) {
+		t.Fatalf("Login: %v, want ErrBadLogin", err)
+	}
+	var n int64
+	mustQuery(t, s, &n, `SELECT COUNT(*) FROM sessions`)
+	if n != 0 || allAudit(t, s) != before {
+		t.Fatalf("sessions = %d, audit changed: %v", n, allAudit(t, s) != before)
 	}
 }
