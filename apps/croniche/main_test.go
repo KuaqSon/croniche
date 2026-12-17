@@ -3,10 +3,16 @@ package main
 import (
 	"bytes"
 	"context"
+	"database/sql"
+	"fmt"
+	"log/slog"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -30,6 +36,7 @@ func TestBadCommandLines(t *testing.T) {
 		nil, {"bogus"}, {"serve"}, {"serve", "-data", "d"}, {"serve", "-runner-socket", "s"},
 		{"serve", "-data", "d", "-runner-socket", "s", "-nope"}, {"serve", "-data", "d", "-runner-socket", "s", "extra"},
 		{"runner", "-nope"}, {"runner", "extra"}, {"-h"}, {"admin"}, {"admin", "-data", "d"},
+		{"serve", "-data", "d", "-runner-socket", "s", "-port", "65536"}, {"serve", "-data", "d", "-runner-socket", "s", "-port", "-1"},
 	} {
 		var out bytes.Buffer
 		if code := run(context.Background(), args, os.Stdin, &out); code == 0 || !strings.Contains(out.String(), "usage:") {
@@ -118,7 +125,7 @@ func TestServeRefusesToReplaceMissingKey(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	err = serve(ctx, data, filepath.Join(data, "r.sock"), key)
+	err = serve(ctx, serveConfig{dataDir: data, runnerSocket: filepath.Join(data, "r.sock"), keyPath: key})
 	if err == nil || !strings.Contains(err.Error(), "refusing to create") {
 		t.Fatalf("err = %v, want refusal", err)
 	}
@@ -127,22 +134,205 @@ func TestServeRefusesToReplaceMissingKey(t *testing.T) {
 	}
 }
 
-func TestServeStartsAndStops(t *testing.T) {
-	data := shortDir(t)
+// logBuf collects log lines; it is safe to read while serve writes.
+type logBuf struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *logBuf) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *logBuf) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+var httpAddrRE = regexp.MustCompile(`http=(127\.0\.0\.1:\d+)`)
+
+// testServe starts serve on a free port and returns the address it reports.
+func testServe(t *testing.T, data string) (addr string, log *logBuf, stop func() error) {
+	t.Helper()
+	log = &logBuf{}
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(log, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- serve(ctx, data, filepath.Join(data, "r.sock"), filepath.Join(data, "secret.key")) }()
-	time.Sleep(300 * time.Millisecond)
-	cancel()
-	select {
-	case err := <-done:
-		if err != nil {
+	go func() {
+		done <- serve(ctx, serveConfig{dataDir: data, runnerSocket: filepath.Join(data, "r.sock"), keyPath: filepath.Join(data, "secret.key")})
+	}()
+	stop = func() error {
+		cancel()
+		select {
+		case err := <-done:
+			return err
+		case <-time.After(15 * time.Second):
+			return fmt.Errorf("serve did not stop; log:\n%s", log)
+		}
+	}
+	t.Cleanup(func() { cancel() })
+	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+		if m := httpAddrRE.FindStringSubmatch(log.String()); m != nil {
+			return m[1], log, stop
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("serve exited early: %v", err)
+		default:
+		}
+	}
+	t.Fatalf("serve did not report an address; log:\n%s", log)
+	return
+}
+
+// rawDB opens the database directly, for seeding while serve is stopped or reading while it runs.
+func rawDB(t *testing.T, data string) *sql.DB {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(data, "croniche.db")+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	return db
+}
+
+func seedBareJob(t *testing.T, data, name string) {
+	t.Helper()
+	st, err := store.Open(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	_, err = service.New(service.Config{Store: st}).CreateJob(context.Background(), service.Actor{Type: "user", ID: 1},
+		service.JobInput{Name: name, Schedule: "* * * * *", Timezone: "UTC", Command: "true", TimeoutSec: 60, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestServePortInUse(t *testing.T) {
+	data := shortDir(t)
+	seedBareJob(t, data, "due")
+	st, err := store.Open(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UnixMilli()
+	if _, err := st.DB.Exec(`UPDATE jobs SET last_scheduled_at=?`, now-10*60_000); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.DB.Exec(`INSERT INTO runs (job_id,trigger,started_at,status) VALUES (1,'manual',?,'running')`, now-1000); err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	port := l.Addr().(*net.TCPAddr).Port
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	err = serve(ctx, serveConfig{dataDir: data, runnerSocket: filepath.Join(data, "r.sock"), keyPath: filepath.Join(data, "secret.key"), port: port})
+	if err == nil || !strings.Contains(err.Error(), fmt.Sprint(port)) {
+		t.Fatalf("err = %v, want one naming port %d", err, port)
+	}
+	db := rawDB(t, data)
+	var n int
+	var status string
+	if err := db.QueryRow(`SELECT count(*), min(status) FROM runs`).Scan(&n, &status); err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 || status != "running" {
+		t.Errorf("runs: %d rows, status %q; want the one untouched running row", n, status)
+	}
+}
+
+func TestServeHTTP(t *testing.T) {
+	data := shortDir(t)
+	addr, _, stop := testServe(t, data)
+	if h, _, _ := net.SplitHostPort(addr); h != "127.0.0.1" {
+		t.Fatalf("listens on %q", addr)
+	}
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := client.Get("http://" + addr + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != "/login" {
+		t.Errorf("GET /: %d to %q, want 303 to /login", resp.StatusCode, resp.Header.Get("Location"))
+	}
+	// an idle keep-alive connection must not hold the shutdown or the port
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	fmt.Fprintf(conn, "GET /login HTTP/1.1\r\nHost: x\r\n\r\n")
+	conn.Read(make([]byte, 64))
+
+	if err := stop(); err != nil {
+		t.Fatal(err)
+	}
+	l, err := net.Listen("tcp", addr)
+	if err != nil {
+		t.Fatalf("port not released: %v", err)
+	}
+	l.Close()
+	if _, err := store.Open(data); err != nil { // the lock was released
+		t.Fatal(err)
+	}
+}
+
+func TestServeWiring(t *testing.T) {
+	data := shortDir(t)
+	seedBareJob(t, data, "missed")
+	seedBareJob(t, data, "broken")
+	st, err := store.Open(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UnixMilli()
+	old := now - 90*24*3600_000
+	for _, q := range []struct {
+		sql  string
+		args []any
+	}{
+		{`UPDATE jobs SET last_scheduled_at=? WHERE name='missed'`, []any{now - 10*60_000}},
+		{`UPDATE jobs SET schedule='not a schedule' WHERE name='broken'`, nil},
+		{`INSERT INTO runs (job_id,trigger,started_at,finished_at,exit_code,status) VALUES (1,'manual',?,?,0,'success')`, []any{old, old + 1000}},
+	} {
+		if _, err := st.DB.Exec(q.sql, q.args...); err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("serve did not stop")
 	}
-	if _, err := store.Open(data); err != nil { // the lock was released
+	st.Close()
+
+	_, log, stop := testServe(t, data)
+	db := rawDB(t, data)
+	count := func(q string) (n int) {
+		db.QueryRow(q).Scan(&n)
+		return
+	}
+	for end := time.Now().Add(10 * time.Second); count(`SELECT count(*) FROM runs WHERE status='success'`) != 0 && time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+	}
+	if n := count(`SELECT count(*) FROM runs WHERE status='success'`); n != 0 {
+		t.Errorf("the expired run was not cleaned up")
+	}
+	if n := count(`SELECT count(*) FROM runs WHERE status='missed'`); n != 1 {
+		t.Errorf("%d missed rows, want 1", n)
+	}
+	if !strings.Contains(log.String(), "job not scheduled") || !strings.Contains(log.String(), `no account yet: stop serve and run \"croniche admin\"`) { // the text handler quotes the message
+		t.Errorf("log lacks the expected warnings:\n%s", log)
+	}
+	if err := stop(); err != nil {
 		t.Fatal(err)
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"regexp"
+	"runtime/debug"
 	"time"
 )
 
@@ -55,7 +56,12 @@ func (s *Service) acquireHash(ctx context.Context) error {
 	return ErrBusy
 }
 
-func (s *Service) releaseHash() { <-s.hashSlot }
+// releaseHash frees the slot. The hash buffer is 19 MiB, and without a forced
+// collection the runtime keeps several of them after consecutive logins.
+func (s *Service) releaseHash() {
+	debug.FreeOSMemory()
+	<-s.hashSlot
+}
 
 func validPassword(pw string) bool {
 	if len(pw) < minPasswordLn || len(pw) > maxPasswordLn {

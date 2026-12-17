@@ -94,7 +94,8 @@ Run from `apps/croniche/`:
 - Vet: `go vet ./...`
 - Format: `gofmt -l .` (must print nothing)
 - Build: `CGO_ENABLED=0 go build -ldflags "-s -w" -o croniche .`
-- Serve: `./croniche serve -data <dir> -runner-socket <path> [-key <path>]` (the key defaults to `<dir>/secret.key`; no HTTP port is opened yet)
+- Serve: `./croniche serve -data <dir> -runner-socket <path> [-key <path>] [-port <n>]` (the key defaults to `<dir>/secret.key`; HTTP listens on `127.0.0.1:<port>`, default 8080, `0` lets the system choose and the `serving` log line shows the address)
+- Account: `./croniche admin -data <dir> -username <name>` creates the login account, or resets its name and password and logs every session out; run it while `serve` is stopped (the password is read from the terminal or stdin)
 - Admin: `./croniche admin -data <dir> -username <name>` creates the login account, or resets its name and password and logs out every session; stop `serve` first. The password is typed twice on a terminal, or read as one line from stdin
 - Runner: `./croniche runner -socket <path>` creates a 0600 socket for development; without `-socket` it takes the socket systemd passes on fd 3
 - E2E (real binaries, about a minute): `CRONICHE_E2E=1 go test -run E2E -v .`

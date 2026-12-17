@@ -157,7 +157,7 @@ func TestIsolation(t *testing.T) {
 		t.Fatalf("%s cannot connect to the runner socket: %v\n%s", app.Username, err, out)
 	}
 
-	serve := exec.Command(croniche, "serve", "-data", data, "-runner-socket", sock)
+	serve := exec.Command(croniche, "serve", "-data", data, "-runner-socket", sock, "-port", "0")
 	serve.Dir, serve.SysProcAttr = "/", credential(t, app)
 	serve.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=" + app.HomeDir}
 	sp := start(t, serve)

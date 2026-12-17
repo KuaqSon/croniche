@@ -17,7 +17,7 @@ import (
 )
 
 const usage = `usage:
-  croniche serve  -data <dir> -runner-socket <path> [-key <path>]
+  croniche serve  -data <dir> -runner-socket <path> [-key <path>] [-port <n>]
   croniche runner [-socket <path>]
   croniche admin  -data <dir> -username <name>   (the password is read from the terminal or stdin)
 `
@@ -59,16 +59,20 @@ func dispatch(ctx context.Context, args []string, stdin *os.File, stderr io.Writ
 		data := fs.String("data", "", "data directory")
 		sock := fs.String("runner-socket", "", "runner socket path")
 		key := fs.String("key", "", "secret key file (default <data>/secret.key)")
+		port := fs.Int("port", 8080, "HTTP port on 127.0.0.1 (0 lets the system choose)")
 		if err := parse(fs, args[1:]); err != nil {
 			return err
 		}
 		if *data == "" || *sock == "" {
 			return fmt.Errorf("%w: -data and -runner-socket are required", errUsage)
 		}
+		if *port < 0 || *port > 65535 {
+			return fmt.Errorf("%w: -port must be between 0 and 65535", errUsage)
+		}
 		if *key == "" {
 			*key = filepath.Join(*data, "secret.key")
 		}
-		return serve(ctx, *data, *sock, *key)
+		return serve(ctx, serveConfig{dataDir: *data, runnerSocket: *sock, keyPath: *key, port: *port})
 	case "runner":
 		sock := fs.String("socket", "", "socket path (default: socket from systemd)")
 		if err := parse(fs, args[1:]); err != nil {

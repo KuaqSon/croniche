@@ -6,6 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
+	"net/http"
+	"strconv"
 	"sync"
 	"syscall"
 	"time"
@@ -15,9 +18,18 @@ import (
 	"github.com/KuaqSon/croniche/apps/croniche/internal/secret"
 	"github.com/KuaqSon/croniche/apps/croniche/internal/service"
 	"github.com/KuaqSon/croniche/apps/croniche/internal/store"
+	"github.com/KuaqSon/croniche/apps/croniche/internal/web"
 )
 
-const cleanupEvery = time.Hour
+const (
+	cleanupEvery    = time.Hour
+	shutdownTimeout = 5 * time.Second
+)
+
+type serveConfig struct {
+	dataDir, runnerSocket, keyPath string
+	port                           int // 0 lets the system choose
+}
 
 // jobScheduler adapts the scheduler to the service's job change notifications.
 type jobScheduler struct{ *schedule.Scheduler }
@@ -45,18 +57,24 @@ func openBox(db *sql.DB, keyPath string) (*secret.Box, error) {
 }
 
 // serve runs the scheduler until ctx is cancelled, then shuts down in order.
-func serve(ctx context.Context, dataDir, runnerSocket, keyPath string) error {
+func serve(ctx context.Context, c serveConfig) error {
 	syscall.Umask(0o077)
-	st, err := store.Open(dataDir)
+	st, err := store.Open(c.dataDir)
 	if err != nil {
 		return err
 	}
 	defer st.Close()
-	box, err := openBox(st.DB, keyPath)
+	box, err := openBox(st.DB, c.keyPath)
 	if err != nil {
 		return err
 	}
-	svc := service.New(service.Config{Store: st, Box: box, Runner: runner.Client{Socket: runnerSocket}})
+	// Open the port before anything runs, so a conflict stops serve with the data untouched.
+	ln, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(c.port)))
+	if err != nil {
+		return fmt.Errorf("port %d: %w", c.port, err)
+	}
+	defer ln.Close()
+	svc := service.New(service.Config{Store: st, Box: box, Runner: runner.Client{Socket: c.runnerSocket}})
 	if err := svc.RecoverRuns(ctx); err != nil {
 		return fmt.Errorf("recover runs: %w", err)
 	}
@@ -74,8 +92,23 @@ func serve(ctx context.Context, dataDir, runnerSocket, keyPath string) error {
 	if err := svc.RecordMissed(ctx); err != nil {
 		return fmt.Errorf("record missed runs: %w", err)
 	}
+	if ok, err := svc.HasAdmin(ctx); err != nil {
+		return fmt.Errorf("check account: %w", err)
+	} else if !ok {
+		slog.Warn(`no account yet: stop serve and run "croniche admin"`)
+	}
 	sched.Start()
-	slog.Info("serving", "data", st.Dir, "jobs", len(jobs), "runner_socket", runnerSocket)
+	srv := &http.Server{
+		Handler:           web.New(svc, nil),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      60 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		ErrorLog:          slog.NewLogLogger(slog.Default().Handler(), slog.LevelDebug), // client noise stays out of the log
+	}
+	httpErr := make(chan error, 1)
+	go func() { httpErr <- srv.Serve(ln) }()
+	slog.Info("serving", "data", st.Dir, "jobs", len(jobs), "runner_socket", c.runnerSocket, "http", ln.Addr().String())
 
 	cleanCtx, stopClean := context.WithCancel(context.Background())
 	var cleaning sync.WaitGroup
@@ -95,11 +128,24 @@ func serve(ctx context.Context, dataDir, runnerSocket, keyPath string) error {
 		}
 	}()
 
-	<-ctx.Done()
+	var result error
+	select {
+	case <-ctx.Done():
+	case err := <-httpErr:
+		if !errors.Is(err, http.ErrServerClosed) {
+			slog.Error("http server", "err", err)
+			result = fmt.Errorf("http server: %w", err)
+		}
+	}
 	slog.Info("shutting down")
+	shutCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	if err := srv.Shutdown(shutCtx); err != nil {
+		srv.Close()
+	}
+	cancel()
 	sched.Stop()
 	svc.Shutdown()
 	stopClean()
 	cleaning.Wait()
-	return nil // the deferred Close releases the database last
+	return result // the deferred Close releases the database last
 }

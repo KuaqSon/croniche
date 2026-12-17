@@ -1,9 +1,10 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
+	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -32,13 +33,13 @@ func buildBinary(t *testing.T) string {
 // proc is a started croniche process; its stderr is kept for failure messages.
 type proc struct {
 	cmd  *exec.Cmd
-	out  *bytes.Buffer
+	out  *logBuf
 	done chan error
 }
 
 func start(t *testing.T, cmd *exec.Cmd) *proc {
 	t.Helper()
-	p := &proc{cmd: cmd, out: &bytes.Buffer{}, done: make(chan error, 1)}
+	p := &proc{cmd: cmd, out: &logBuf{}, done: make(chan error, 1)}
 	cmd.Stdout, cmd.Stderr = p.out, p.out
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -163,7 +164,7 @@ func (e *e2eEnv) startRunner(t *testing.T) {
 }
 
 func (e *e2eEnv) startServe(t *testing.T) *proc {
-	return start(t, exec.Command(e.bin, "serve", "-data", e.data, "-runner-socket", e.sock, "-key", e.key))
+	return start(t, exec.Command(e.bin, "serve", "-data", e.data, "-runner-socket", e.sock, "-key", e.key, "-port", "0"))
 }
 
 func TestE2ESchedule(t *testing.T) {
@@ -231,5 +232,107 @@ func TestE2ECrash(t *testing.T) {
 
 	srv = e.startServe(t)
 	waitFor(t, 10*time.Second, "the run to be interrupted", func() bool { return runStatus(db, "sleeper") == "interrupted" }, srv)
+	srv.stop(syscall.SIGTERM, 15*time.Second)
+}
+
+// addr waits for the address serve reports on its "serving" line.
+func (p *proc) addr(t *testing.T) string {
+	t.Helper()
+	var addr string
+	waitFor(t, 10*time.Second, "the serving line", func() bool {
+		m := httpAddrRE.FindStringSubmatch(p.out.String())
+		if m != nil {
+			addr = m[1]
+		}
+		return m != nil
+	}, p)
+	return addr
+}
+
+func (e *e2eEnv) admin(t *testing.T, password string) (string, error) {
+	cmd := exec.Command(e.bin, "admin", "-data", e.data, "-username", "admin")
+	cmd.Stdin = strings.NewReader(password + "\n")
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+// get sends one request with no redirect following; the cookie, if any, is attached by hand.
+func get(t *testing.T, addr, path, cookie string) *http.Response {
+	t.Helper()
+	req, err := http.NewRequest("GET", "http://"+addr+path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cookie != "" {
+		req.Header.Set("Cookie", cookie)
+	}
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	return resp
+}
+
+func TestE2EAuth(t *testing.T) {
+	e := newE2E(t)
+	const password = "correct horse 42"
+	srv := e.startServe(t)
+	srv.addr(t) // wait until it holds the data directory
+	if out, err := e.admin(t, password); err == nil || !strings.Contains(out, `stop "croniche serve" first`) {
+		t.Fatalf("admin while serving: err %v, output %q", err, out)
+	}
+	srv.stop(syscall.SIGTERM, 15*time.Second)
+	if out, err := e.admin(t, password); err != nil {
+		t.Fatalf("admin: %v\n%s", err, out)
+	}
+
+	srv = e.startServe(t)
+	addr := srv.addr(t)
+	for _, path := range []string{"/", "/nope", "/login/../", "//"} {
+		if r := get(t, addr, path, ""); r.StatusCode != http.StatusSeeOther || r.Header.Get("Location") != "/login" {
+			t.Errorf("GET %s signed out: %d to %q, want 303 to /login", path, r.StatusCode, r.Header.Get("Location"))
+		}
+	}
+	login := func(addr, pw string) *http.Response {
+		client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		resp, err := client.PostForm("http://"+addr+"/login", url.Values{"username": {"admin"}, "password": {pw}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp
+	}
+	if r := login(addr, "wrong password 1"); r.StatusCode != http.StatusUnauthorized || len(r.Cookies()) != 0 {
+		t.Errorf("wrong password: %d with %d cookies", r.StatusCode, len(r.Cookies()))
+	}
+	r := login(addr, password)
+	if r.StatusCode != http.StatusSeeOther || len(r.Cookies()) != 1 {
+		t.Fatalf("login: %d with %d cookies\n%s", r.StatusCode, len(r.Cookies()), srv.out)
+	}
+	cookie := r.Cookies()[0].Name + "=" + r.Cookies()[0].Value
+	if got := get(t, addr, "/", cookie); got.StatusCode != http.StatusOK {
+		t.Fatalf("GET / signed in: %d", got.StatusCode)
+	}
+
+	// the session survives a restart
+	srv.stop(syscall.SIGTERM, 15*time.Second)
+	srv = e.startServe(t)
+	addr = srv.addr(t)
+	if got := get(t, addr, "/", cookie); got.StatusCode != http.StatusOK {
+		t.Fatalf("GET / after restart: %d", got.StatusCode)
+	}
+
+	// a password reset logs every session out
+	srv.stop(syscall.SIGTERM, 15*time.Second)
+	if out, err := e.admin(t, "another password 7"); err != nil {
+		t.Fatalf("admin reset: %v\n%s", err, out)
+	}
+	srv = e.startServe(t)
+	addr = srv.addr(t)
+	if got := get(t, addr, "/", cookie); got.StatusCode != http.StatusSeeOther {
+		t.Errorf("old session after reset: %d, want 303", got.StatusCode)
+	}
 	srv.stop(syscall.SIGTERM, 15*time.Second)
 }

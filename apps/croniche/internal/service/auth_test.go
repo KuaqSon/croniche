@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -234,5 +235,20 @@ func TestAuthLeaksNothing(t *testing.T) {
 	mustQuery(t, s, &raw, `SELECT token_hash FROM sessions`)
 	if len(raw) != 32 || strings.Contains(string(raw), tok3) {
 		t.Fatalf("token_hash is %d bytes", len(raw))
+	}
+}
+
+// Consecutive logins must not leave their 19 MiB hash buffers in the process.
+func TestLoginReleasesHashMemory(t *testing.T) {
+	s := newAdmin(t)
+	for i := 0; i < 5; i++ {
+		if _, _, err := s.Login(ctx, "admin", pw); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+	if held := m.HeapSys - m.HeapReleased; held > 2*argonMemory*1024 {
+		t.Errorf("%d MiB held by the heap after 5 logins, want under %d", held>>20, 2*argonMemory>>10)
 	}
 }
