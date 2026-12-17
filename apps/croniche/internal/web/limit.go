@@ -1,6 +1,7 @@
 package web
 
 import (
+	"log/slog"
 	"net/http"
 	"net/netip"
 	"strings"
@@ -40,8 +41,9 @@ func clientIP(r *http.Request) netip.Addr {
 }
 
 type attempts struct {
-	n     int
-	reset time.Time
+	n      int
+	reset  time.Time
+	logged bool // the refusal was logged
 }
 
 // limiter allows maxFailures password checks per address in each window. The
@@ -86,6 +88,10 @@ func (l *limiter) take(ip netip.Addr) (retryAfter time.Duration, ok bool) {
 		l.m[k] = a
 	}
 	if a.n >= maxFailures {
+		if !a.logged {
+			a.logged = true
+			slog.Warn("login blocked", "ip", ip.String())
+		}
 		return a.reset.Sub(now), false
 	}
 	a.n++

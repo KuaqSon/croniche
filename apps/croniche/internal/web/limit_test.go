@@ -1,9 +1,12 @@
 package web
 
 import (
+	"bytes"
+	"log/slog"
 	"net/http"
 	"net/netip"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -142,5 +145,55 @@ func TestRateLimitParallel(t *testing.T) {
 	wg.Wait()
 	if got[401] != 5 || got[429] != 15 {
 		t.Errorf("results: %v", got)
+	}
+}
+
+func TestRateLimitUsesForwardedAddress(t *testing.T) {
+	e := newEnv(t)
+	bad := creds(adminName, "wrong password!")
+	proxy := withIP("127.0.0.1:1")
+	from := func(xff string) []func(*http.Request) {
+		return []func(*http.Request){proxy, withHeader("X-Forwarded-For", xff)}
+	}
+	for i := 0; i < 5; i++ {
+		if w := e.do("POST", "/login", bad, from("198.51.100.1")...); w.Code != 401 {
+			t.Fatalf("attempt %d: %d", i+1, w.Code)
+		}
+	}
+	if w := e.do("POST", "/login", bad, from("198.51.100.1")...); w.Code != 429 {
+		t.Errorf("blocked forwarded IP: %d", w.Code)
+	}
+	// A forged earlier value does not help: only the last one counts.
+	if w := e.do("POST", "/login", bad, from("203.0.113.9, 198.51.100.1")...); w.Code != 429 {
+		t.Errorf("forged earlier value: %d", w.Code)
+	}
+	// Another forwarded client is still checked, not counted with the proxy.
+	if w := e.do("POST", "/login", bad, from("198.51.100.2")...); w.Code != 401 {
+		t.Errorf("other forwarded IP: %d", w.Code)
+	}
+}
+
+func TestRefusedLoginIsLoggedOnce(t *testing.T) {
+	var buf bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	defer slog.SetDefault(old)
+	e := newEnv(t)
+	bad := creds("someone-typo", "secret-typed-here!")
+	for i := 0; i < 5; i++ {
+		e.do("POST", "/login", bad)
+	}
+	buf.Reset()
+	for i := 0; i < 3; i++ {
+		if w := e.do("POST", "/login", bad); w.Code != 429 {
+			t.Fatalf("refused attempt %d: %d", i+1, w.Code)
+		}
+	}
+	out := buf.String()
+	if n := strings.Count(out, "login blocked"); n != 1 || !strings.Contains(out, "192.0.2.1") || strings.Count(out, "\n") != 1 {
+		t.Errorf("log after 3 refusals:\n%s", out)
+	}
+	if strings.Contains(out, "someone-typo") || strings.Contains(out, "secret-typed-here") {
+		t.Errorf("log has credentials:\n%s", out)
 	}
 }
