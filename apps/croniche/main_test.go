@@ -29,12 +29,17 @@ func TestBadCommandLines(t *testing.T) {
 	for _, args := range [][]string{
 		nil, {"bogus"}, {"serve"}, {"serve", "-data", "d"}, {"serve", "-runner-socket", "s"},
 		{"serve", "-data", "d", "-runner-socket", "s", "-nope"}, {"serve", "-data", "d", "-runner-socket", "s", "extra"},
-		{"runner", "-nope"}, {"runner", "extra"}, {"-h"},
+		{"runner", "-nope"}, {"runner", "extra"}, {"-h"}, {"admin"}, {"admin", "-data", "d"},
 	} {
 		var out bytes.Buffer
-		if code := run(context.Background(), args, &out); code == 0 || !strings.Contains(out.String(), "usage:") {
+		if code := run(context.Background(), args, os.Stdin, &out); code == 0 || !strings.Contains(out.String(), "usage:") {
 			t.Errorf("%q: exit %d, stderr %q; want non-zero with usage", args, code, out.String())
 		}
+	}
+	var out bytes.Buffer
+	run(context.Background(), []string{"bogus"}, os.Stdin, &out)
+	if !strings.HasPrefix(out.String(), `croniche: unknown command "bogus"`) {
+		t.Errorf("stderr %q does not start with the reason", out.String())
 	}
 }
 

@@ -12,12 +12,14 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 )
 
 const usage = `usage:
   croniche serve  -data <dir> -runner-socket <path> [-key <path>]
   croniche runner [-socket <path>]
+  croniche admin  -data <dir> -username <name>   (the password is read from the terminal or stdin)
 `
 
 // errUsage marks a command line mistake: the usage text is printed and the exit code is 2.
@@ -26,15 +28,16 @@ var errUsage = errors.New("usage")
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	os.Exit(run(ctx, os.Args[1:], os.Stderr))
+	os.Exit(run(ctx, os.Args[1:], os.Stdin, os.Stderr))
 }
 
-func run(ctx context.Context, args []string, stderr io.Writer) int {
-	err := dispatch(ctx, args, stderr)
+func run(ctx context.Context, args []string, stdin *os.File, stderr io.Writer) int {
+	err := dispatch(ctx, args, stdin, stderr)
 	switch {
 	case err == nil:
 		return 0
 	case errors.Is(err, errUsage):
+		fmt.Fprintln(stderr, "croniche:", strings.TrimPrefix(err.Error(), "usage: "))
 		fmt.Fprint(stderr, usage)
 		return 2
 	default:
@@ -43,7 +46,7 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 	}
 }
 
-func dispatch(ctx context.Context, args []string, stderr io.Writer) error {
+func dispatch(ctx context.Context, args []string, stdin *os.File, stderr io.Writer) error {
 	if len(args) == 0 {
 		return fmt.Errorf("%w: missing command", errUsage)
 	}
@@ -72,6 +75,16 @@ func dispatch(ctx context.Context, args []string, stderr io.Writer) error {
 			return err
 		}
 		return runRunner(ctx, *sock)
+	case "admin":
+		data := fs.String("data", "", "data directory")
+		user := fs.String("username", "", "login name")
+		if err := parse(fs, args[1:]); err != nil {
+			return err
+		}
+		if *data == "" || *user == "" {
+			return fmt.Errorf("%w: -data and -username are required", errUsage)
+		}
+		return setAdmin(ctx, *data, *user, stdin, stderr)
 	default:
 		return fmt.Errorf("%w: unknown command %q", errUsage, args[0])
 	}
