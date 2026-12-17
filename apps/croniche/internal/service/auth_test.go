@@ -248,7 +248,7 @@ func TestLoginReleasesHashMemory(t *testing.T) {
 	}
 	var m runtime.MemStats
 	runtime.ReadMemStats(&m)
-	if held := m.HeapSys - m.HeapReleased; held > 2*argonMemory*1024 {
-		t.Errorf("%d MiB held by the heap after 5 logins, want under %d", held>>20, 2*argonMemory>>10)
+	if held := m.HeapSys - m.HeapReleased; held > argonMemory*1024 {
+		t.Errorf("%d MiB held by the heap after 5 logins, want under %d", held>>20, argonMemory>>10)
 	}
 }

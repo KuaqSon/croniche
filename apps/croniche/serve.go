@@ -56,6 +56,17 @@ func openBox(db *sql.DB, keyPath string) (*secret.Box, error) {
 	return box, err
 }
 
+func newHTTPServer(h http.Handler) *http.Server {
+	return &http.Server{
+		Handler:           h,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      60 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		ErrorLog:          slog.NewLogLogger(slog.Default().Handler(), slog.LevelWarn), // handler panics and accept errors
+	}
+}
+
 // serve runs the scheduler until ctx is cancelled, then shuts down in order.
 func serve(ctx context.Context, c serveConfig) error {
 	syscall.Umask(0o077)
@@ -98,14 +109,7 @@ func serve(ctx context.Context, c serveConfig) error {
 		slog.Warn(`no account yet: stop serve and run "croniche admin"`)
 	}
 	sched.Start()
-	srv := &http.Server{
-		Handler:           web.New(svc, nil),
-		ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout:       30 * time.Second,
-		WriteTimeout:      60 * time.Second,
-		IdleTimeout:       120 * time.Second,
-		ErrorLog:          slog.NewLogLogger(slog.Default().Handler(), slog.LevelDebug), // client noise stays out of the log
-	}
+	srv := newHTTPServer(web.New(svc, nil))
 	httpErr := make(chan error, 1)
 	go func() { httpErr <- srv.Serve(ln) }()
 	slog.Info("serving", "data", st.Dir, "jobs", len(jobs), "runner_socket", c.runnerSocket, "http", ln.Addr().String())

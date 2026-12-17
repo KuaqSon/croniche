@@ -318,7 +318,9 @@ func TestServeWiring(t *testing.T) {
 	_, log, stop := testServe(t, data)
 	db := rawDB(t, data)
 	count := func(q string) (n int) {
-		db.QueryRow(q).Scan(&n)
+		if err := db.QueryRow(q).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
 		return
 	}
 	for end := time.Now().Add(10 * time.Second); count(`SELECT count(*) FROM runs WHERE status='success'`) != 0 && time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
@@ -334,5 +336,28 @@ func TestServeWiring(t *testing.T) {
 	}
 	if err := stop(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A handler panic reaches the log that main configures (text handler, default level).
+func TestHTTPServerErrorsAreLogged(t *testing.T) {
+	log := &logBuf{}
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(log, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := newHTTPServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic("boom-marker") }))
+	go srv.Serve(ln)
+	defer srv.Close()
+	if resp, err := http.Get("http://" + ln.Addr().String() + "/"); err == nil {
+		resp.Body.Close()
+	}
+	for end := time.Now().Add(5 * time.Second); !strings.Contains(log.String(), "boom-marker") && time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+	}
+	if !strings.Contains(log.String(), "boom-marker") {
+		t.Errorf("handler panic not logged:\n%s", log)
 	}
 }
