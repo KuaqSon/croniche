@@ -96,6 +96,8 @@ func (s *Service) Fire(jobID int64, scheduledAt time.Time) {
 				slog.Error("start scheduled run", "job", jobID, "err", err)
 			} else if ok {
 				s.execute(jobID, l)
+			} else if l.runID != 0 {
+				s.alert(l.runID)
 			}
 		}()
 	case busy:
@@ -124,6 +126,9 @@ func (s *Service) RunNow(ctx context.Context, a Actor, jobID int64) (int64, erro
 	l, ok, err := s.begin(ctx, jobID, "manual", nil, &a)
 	if err != nil || !ok {
 		s.release(jobID)
+		if err == nil && l.runID != 0 {
+			s.alert(l.runID)
+		}
 		s.wg.Done()
 		return l.runID, err // a run recorded as failed has an id but nothing to execute
 	}
@@ -331,6 +336,7 @@ func (s *Service) execute(jobID int64, l launch) {
 		status, reason, exit, ms(s.now()), path, lw.Size(), l.runID)
 	// Off the caller's path so the job is released at once; the caller's wg count
 	// is still held, so Add cannot race with Shutdown's Wait.
+	s.alert(l.runID)
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()

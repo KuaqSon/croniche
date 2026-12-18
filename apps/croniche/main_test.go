@@ -361,3 +361,28 @@ func TestHTTPServerErrorsAreLogged(t *testing.T) {
 		t.Errorf("handler panic not logged:\n%s", log)
 	}
 }
+
+func TestOpenBoxRefusesNewKeyWithTelegramToken(t *testing.T) {
+	key := filepath.Join(t.TempDir(), "secret.key")
+	st, err := store.Open(shortDir(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	box, err := openBox(st.DB, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := service.New(service.Config{Store: st, Box: box})
+	token := "123456:ABCdefGHIjklMNOpqrSTUvwxYZ0123456789"
+	if err := svc.UpdateTelegram(context.Background(), service.Actor{Type: "user", ID: 1}, "-100123", &token); err != nil {
+		t.Fatal(err)
+	}
+	os.Remove(key)
+	if _, err := openBox(st.DB, key); err == nil || !strings.Contains(err.Error(), "refusing to create") {
+		t.Fatalf("err = %v, want refusal", err)
+	}
+	if _, err := os.Stat(key); !os.IsNotExist(err) {
+		t.Errorf("a new key was created: %v", err)
+	}
+}

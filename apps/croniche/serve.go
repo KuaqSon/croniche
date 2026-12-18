@@ -43,11 +43,17 @@ func (s jobScheduler) Sync(j service.Job) error {
 }
 
 // openBox loads the secret key. A missing key is created only while no secret
-// variable exists: otherwise a new key would silently orphan the stored secrets.
+// variable or Telegram token exists: otherwise a new key would silently orphan the stored secrets.
 func openBox(db *sql.DB, keyPath string) (*secret.Box, error) {
 	var has bool
 	if err := db.QueryRow(`SELECT EXISTS (SELECT 1 FROM variables WHERE kind='secret')`).Scan(&has); err != nil {
 		return nil, err
+	}
+	if !has {
+		var err error
+		if has, err = service.HasTelegramToken(db); err != nil {
+			return nil, err
+		}
 	}
 	box, err := secret.OpenBox(keyPath, !has)
 	if err != nil && has {

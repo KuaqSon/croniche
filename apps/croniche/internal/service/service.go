@@ -24,6 +24,8 @@ type Config struct {
 	Box    *secret.Box
 	Runner Runner
 	Now    func() time.Time // nil means time.Now
+
+	TelegramAPI string // Bot API root; empty means https://api.telegram.org
 }
 
 type Service struct {
@@ -32,6 +34,8 @@ type Service struct {
 	runner Runner
 	now    func() time.Time
 	dir    string // data directory; run logs live under dir/logs
+
+	telegramAPI string
 
 	runnerMargin time.Duration // how long past a job's timeout the runner may take to answer
 
@@ -56,7 +60,7 @@ func New(c Config) *Service {
 		now = time.Now
 	}
 	runCtx, cancel := context.WithCancel(context.Background())
-	return &Service{db: c.Store.DB, box: c.Box, runner: c.Runner, now: now, dir: c.Store.Dir,
+	return &Service{db: c.Store.DB, box: c.Box, runner: c.Runner, now: now, dir: c.Store.Dir, telegramAPI: c.TelegramAPI,
 		runnerMargin: time.Minute, busy: map[int64]busyEntry{}, runCtx: runCtx, cancel: cancel,
 		hashSlot: make(chan struct{}, 1)}
 }
