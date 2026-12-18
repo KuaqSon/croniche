@@ -26,7 +26,7 @@
 <tbody>
 {{range .Rows}}
 <tr class="border-b align-top last:border-b-0{{if .Changed}} bg-muted{{end}}">
-<td class="p-2 whitespace-nowrap font-medium">{{.Field}}{{if not .Changed}}{{if and $d.ShowCur $d.ShowNew}} <span class="text-xs font-normal text-muted-foreground">unchanged</span>{{end}}{{end}}</td>
+<td class="p-2 whitespace-nowrap font-medium">{{.Field}}{{if not .Changed}}{{if $d.ShowSame}} <span class="text-xs font-normal text-muted-foreground">unchanged</span>{{end}}{{end}}</td>
 {{if $d.ShowCur}}<td class="p-2"><pre class="font-mono text-xs whitespace-pre-wrap break-all">{{.Current}}</pre></td>{{end}}
 {{if $d.ShowNew}}<td class="p-2"><pre class="font-mono text-xs whitespace-pre-wrap break-all">{{.Proposed}}</pre></td>{{end}}
 </tr>

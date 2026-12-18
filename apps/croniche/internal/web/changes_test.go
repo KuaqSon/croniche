@@ -5,6 +5,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/KuaqSon/croniche/apps/croniche/internal/runner"
 	"github.com/KuaqSon/croniche/apps/croniche/internal/service"
@@ -54,8 +55,14 @@ func TestChangeDiff(t *testing.T) {
 	e := newEnv(t)
 	c := withCookie(e.login())
 	a := e.agent()
-	vr, _ := e.svc.CreateVariable(t.Context(), user1, service.VariableInput{Name: "REGION", Kind: "plain", Value: ptr("eu")})
-	vt, _ := e.svc.CreateVariable(t.Context(), user1, service.VariableInput{Name: "TOKEN", Kind: "secret", Value: ptr("sekret-value")})
+	vr, err := e.svc.CreateVariable(t.Context(), user1, service.VariableInput{Name: "REGION", Kind: "plain", Value: ptr("eu")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	vt, err := e.svc.CreateVariable(t.Context(), user1, service.VariableInput{Name: "TOKEN", Kind: "secret", Value: ptr("sekret-value")})
+	if err != nil {
+		t.Fatal(err)
+	}
 	in := jobIn("backup")
 	in.Env = map[string]string{"A": "1", "GONE": "x", "SAME": "s"}
 	in.VariableIDs = []int64{vr.ID}
@@ -120,11 +127,15 @@ func TestApproveRejectFlow(t *testing.T) {
 	e := newEnv(t)
 	c := withCookie(e.login())
 	a := e.agent()
-	_, _ = e.svc.ProposeCreate(t.Context(), a, jobIn("made"))
+	if _, err := e.svc.ProposeCreate(t.Context(), a, jobIn("made")); err != nil {
+		t.Fatal(err)
+	}
 	j := e.newJob("other")
 	up := jobIn("other")
 	up.Command = "changed"
-	_, _ = e.svc.ProposeUpdate(t.Context(), a, j.ID, up)
+	if _, err := e.svc.ProposeUpdate(t.Context(), a, j.ID, up); err != nil {
+		t.Fatal(err)
+	}
 	w := e.do("POST", "/changes/1/approve", nil, c)
 	if w.Code != 303 || location(w) != "/changes/1" {
 		t.Fatalf("approve: %d %q", w.Code, location(w))
@@ -138,8 +149,8 @@ func TestApproveRejectFlow(t *testing.T) {
 	if w := e.do("POST", "/changes/2/reject", nil, c); w.Code != 303 || location(w) != "/changes/2" {
 		t.Fatalf("reject: %d", w.Code)
 	}
-	got, _ := e.svc.GetJob(t.Context(), j.ID)
-	if got.Command != "true" {
+	got, err := e.svc.GetJob(t.Context(), j.ID)
+	if err != nil || got.Command != "true" {
 		t.Fatalf("rejected change applied: %q", got.Command)
 	}
 	if b := e.do("GET", "/changes/2", nil, c).Body.String(); !strings.Contains(b, "rejected") {
@@ -182,7 +193,7 @@ func TestApproveStaleShown(t *testing.T) {
 	if _, err := e.svc.ProposeUpdate(t.Context(), e.agent(), j.ID, up); err != nil {
 		t.Fatal(err)
 	}
-	e.clk.Add(1000000000)
+	e.clk.Add(time.Second)
 	user := jobIn("edited")
 	user.Command = "user-way"
 	if _, err := e.svc.UpdateJob(t.Context(), user1, j.ID, user); err != nil {
@@ -191,12 +202,15 @@ func TestApproveStaleShown(t *testing.T) {
 	if w := e.do("POST", "/changes/1/approve", nil, c); w.Code != 303 || location(w) != "/changes/1" {
 		t.Fatalf("stale approve: %d %q", w.Code, location(w))
 	}
-	ch, _ := e.svc.GetChange(t.Context(), 1)
+	ch, err := e.svc.GetChange(t.Context(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
 	b := e.do("GET", "/changes/1", nil, c).Body.String()
 	if ch.Status != "stale" || ch.Reason == "" || !strings.Contains(b, "stale") || !strings.Contains(b, ch.Reason) {
 		t.Fatalf("stale page: %q %s", ch.Reason, b)
 	}
-	if got, _ := e.svc.GetJob(t.Context(), j.ID); got.Command != "user-way" {
+	if got, err := e.svc.GetJob(t.Context(), j.ID); err != nil || got.Command != "user-way" {
 		t.Fatalf("job = %q", got.Command)
 	}
 }
@@ -212,7 +226,7 @@ func TestChangeRoutesNeedPOST(t *testing.T) {
 			t.Errorf("GET %s = %d", p, w.Code)
 		}
 	}
-	if ch, _ := e.svc.GetChange(t.Context(), 1); ch.Status != "pending" {
+	if ch, err := e.svc.GetChange(t.Context(), 1); err != nil || ch.Status != "pending" {
 		t.Fatal("changed by GET")
 	}
 	if w := e.do("GET", "/changes/99", nil, c); w.Code != 404 {
@@ -229,5 +243,84 @@ func TestAuditShowsTokenName(t *testing.T) {
 	}
 	if b := e.do("GET", "/audit", nil, c).Body.String(); !strings.Contains(b, "token deploy-bot (#1)") {
 		t.Fatalf("audit: %s", b)
+	}
+}
+
+func TestEnvRows(t *testing.T) {
+	cur := map[string]string{"SAME": "s", "GONE": "g", "CHG": "a", "CLR": "x"}
+	prop := map[string]string{"SAME": "s", "NEW": "n", "CHG": "b", "CLR": ""}
+	want := map[string]struct {
+		changed  bool
+		cur, new string
+	}{
+		"env SAME": {false, "s", "s"}, "env GONE": {true, "g", absent}, "env NEW": {true, absent, "n"},
+		"env CHG": {true, "a", "b"}, "env CLR": {true, "x", "(empty)"},
+	}
+	rows := envRows("update", false, cur, prop)
+	if len(rows) != len(want) {
+		t.Fatalf("rows = %+v", rows)
+	}
+	for _, r := range rows {
+		if w := want[r.Field]; r.Changed != w.changed || r.Current != w.cur || r.Proposed != w.new {
+			t.Errorf("%s = %+v, want %+v", r.Field, r, w)
+		}
+	}
+}
+
+func TestChangeFieldMarks(t *testing.T) {
+	e := newEnv(t)
+	c := withCookie(e.login())
+	j := e.newJob("marks")
+	up := jobIn("marks")
+	up.Enabled, up.TimeoutSec = false, 120
+	if _, err := e.svc.ProposeUpdate(t.Context(), e.agent(), j.ID, up); err != nil {
+		t.Fatal(err)
+	}
+	b := e.do("GET", "/changes/1", nil, c).Body.String()
+	row := func(field string) string {
+		i := strings.Index(b, ">"+field)
+		if i < 0 {
+			t.Fatalf("no row %s", field)
+		}
+		start := strings.LastIndex(b[:i], "<tr")
+		end := strings.Index(b[i:], "</td>")
+		return b[start : i+end]
+	}
+	for _, f := range []string{"Enabled", "Timeout (s)"} {
+		if !strings.Contains(row(f), "bg-muted") || strings.Contains(row(f), "unchanged") {
+			t.Errorf("%s not marked changed: %s", f, row(f))
+		}
+	}
+	if n := row("Name"); strings.Contains(n, "bg-muted") || !strings.Contains(n, "unchanged") {
+		t.Errorf("Name should be unchanged: %s", n)
+	}
+}
+
+func TestChangeDeletedJobAndVariable(t *testing.T) {
+	e := newEnv(t)
+	c := withCookie(e.login())
+	v, err := e.svc.CreateVariable(t.Context(), user1, service.VariableInput{Name: "DOOMED", Kind: "plain", Value: ptr("x")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	j := e.newJob("gone")
+	up := jobIn("gone")
+	up.Command = "proposed-cmd"
+	up.VariableIDs = []int64{v.ID}
+	if _, err := e.svc.ProposeUpdate(t.Context(), e.agent(), j.ID, up); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.svc.DeleteJob(t.Context(), user1, j.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.svc.DeleteVariable(t.Context(), user1, v.ID); err != nil {
+		t.Fatal(err)
+	}
+	b := e.do("GET", "/changes/1", nil, c).Body.String()
+	if strings.Contains(b, "unchanged") || !strings.Contains(b, "proposed-cmd") || !strings.Contains(b, "job deleted") {
+		t.Fatalf("deleted job page: %s", b)
+	}
+	if !strings.Contains(b, "#1 (deleted)") {
+		t.Fatalf("deleted variable not named: %s", b)
 	}
 }

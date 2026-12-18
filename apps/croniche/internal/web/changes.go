@@ -37,12 +37,13 @@ type changeData struct {
 	JobName          string
 	JobGone          bool // an update or delete whose job no longer exists
 	ShowCur, ShowNew bool
+	ShowSame         bool // label unchanged fields; meaningless when the job is gone
 	Rows             []diffRow
 	Added, Removed   []string // variable names
 	Attached         []string // a delete's variables
 }
 
-func (s *server) changeNames(r *http.Request) (map[int64]string, error) {
+func (s *server) tokenNames(r *http.Request) (map[int64]string, error) {
 	ts, err := s.svc.ListTokens(r.Context())
 	if err != nil {
 		return nil, err
@@ -74,7 +75,7 @@ func (s *server) changes(w http.ResponseWriter, r *http.Request) {
 		fail(w, r, "list changes", err)
 		return
 	}
-	names, err := s.changeNames(r)
+	names, err := s.tokenNames(r)
 	if err != nil {
 		fail(w, r, "list tokens", err)
 		return
@@ -131,7 +132,7 @@ func (s *server) change(w http.ResponseWriter, r *http.Request) {
 		fail(w, r, "get change", err)
 		return
 	}
-	names, err := s.changeNames(r)
+	names, err := s.tokenNames(r)
 	if err != nil {
 		fail(w, r, "list tokens", err)
 		return
@@ -145,8 +146,15 @@ func (s *server) change(w http.ResponseWriter, r *http.Request) {
 	for _, v := range vars {
 		vname[v.ID] = v.Name
 	}
+	varName := func(id int64) string {
+		if n, ok := vname[id]; ok {
+			return n
+		}
+		return fmt.Sprintf("#%d (deleted)", id)
+	}
 	d := changeData{Change: c, Proposer: proposer(names, c.TokenID), JobName: c.Proposed.Name,
 		ShowCur: c.Action != "create", ShowNew: c.Action != "delete"}
+	d.ShowSame = d.ShowCur && d.ShowNew
 	var cur service.JobInput
 	if c.JobID != nil && c.Action != "create" {
 		j, err := s.svc.GetJob(r.Context(), *c.JobID)
@@ -154,7 +162,7 @@ func (s *server) change(w http.ResponseWriter, r *http.Request) {
 		case err == nil:
 			cur, d.JobName = j.JobInput, j.Name
 		case errors.Is(err, service.ErrNotFound):
-			d.JobGone = true
+			d.JobGone, d.ShowSame = true, false
 		default:
 			fail(w, r, "get job", err)
 			return
@@ -180,19 +188,19 @@ func (s *server) change(w http.ResponseWriter, r *http.Request) {
 	if c.Action == "update" || c.Action == "create" {
 		for _, vid := range prop.VariableIDs {
 			if !slices.Contains(cur.VariableIDs, vid) || c.Action == "create" {
-				d.Added = append(d.Added, vname[vid])
+				d.Added = append(d.Added, varName(vid))
 			}
 		}
 		if c.Action == "update" {
 			for _, vid := range cur.VariableIDs {
 				if !slices.Contains(prop.VariableIDs, vid) {
-					d.Removed = append(d.Removed, vname[vid])
+					d.Removed = append(d.Removed, varName(vid))
 				}
 			}
 		}
 	} else {
 		for _, vid := range cur.VariableIDs {
-			d.Attached = append(d.Attached, vname[vid])
+			d.Attached = append(d.Attached, varName(vid))
 		}
 	}
 	s.page(w, r, http.StatusOK, "change.html", fmt.Sprintf("Change #%d", c.ID), "changes", d)

@@ -58,7 +58,7 @@ func (s *server) audit(w http.ResponseWriter, r *http.Request) {
 		fail(w, r, "list audit", err)
 		return
 	}
-	tokens, err := s.changeNames(r)
+	tokens, err := s.tokenNames(r)
 	if err != nil {
 		fail(w, r, "list tokens", err)
 		return
