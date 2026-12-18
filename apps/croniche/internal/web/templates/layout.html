@@ -12,7 +12,7 @@
 {{end}}</head>
 <body>
 <header class="border-b">
-<nav class="mx-auto flex h-14 max-w-screen-xl items-center gap-6 px-4 md:px-8" aria-label="Main">
+<nav class="mx-auto flex min-h-14 max-w-screen-xl flex-wrap items-center gap-x-4 gap-y-1 px-4 py-2 md:gap-x-6 md:px-8" aria-label="Main">
 <a href="/" class="rounded-md font-semibold outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50">Croniche</a>
 <a href="/" class="rounded-md text-sm font-medium outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 {{if eq .Nav "jobs"}}text-foreground{{else}}text-muted-foreground hover:text-foreground{{end}}"{{if eq .Nav "jobs"}} aria-current="page"{{end}}>Jobs</a>
 <a href="/variables" class="rounded-md text-sm font-medium outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 {{if eq .Nav "variables"}}text-foreground{{else}}text-muted-foreground hover:text-foreground{{end}}"{{if eq .Nav "variables"}} aria-current="page"{{end}}>Variables</a>
