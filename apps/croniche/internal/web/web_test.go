@@ -59,6 +59,11 @@ func newEnv(t *testing.T) *env { return newEnvRunner(t, nil) }
 
 // newEnvRunner is newEnv with a job runner; nil means none.
 func newEnvRunner(t *testing.T, r service.Runner) *env {
+	return newEnvWith(t, func(c *service.Config) { c.Runner = r })
+}
+
+// newEnvWith is newEnv with a hook to adjust the service config.
+func newEnvWith(t *testing.T, mod func(*service.Config)) *env {
 	t.Helper()
 	st, err := store.Open(t.TempDir())
 	if err != nil {
@@ -70,7 +75,9 @@ func newEnvRunner(t *testing.T, r service.Runner) *env {
 		t.Fatal(err)
 	}
 	clk := &clock{t: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)}
-	svc := service.New(service.Config{Store: st, Box: box, Runner: r, Now: clk.Now})
+	cfg := service.Config{Store: st, Box: box, Now: clk.Now}
+	mod(&cfg)
+	svc := service.New(cfg)
 	if _, err := svc.SetAdmin(t.Context(), adminName, adminPass); err != nil {
 		t.Fatal(err)
 	}

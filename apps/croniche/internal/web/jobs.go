@@ -102,14 +102,28 @@ type jobRow struct {
 }
 
 type jobList struct {
-	Rows             []jobRow
-	Page             int
-	HasPrev, HasNext bool
-	Error            string
+	pager
+	Rows  []jobRow
+	Error string
 }
 
-func (l jobList) Prev() int { return l.Page - 1 }
-func (l jobList) More() int { return l.Page + 1 }
+// pager is the state of a paged list. Query is the filter part of the page links, "" or "k=v&".
+type pager struct {
+	Page             int
+	HasPrev, HasNext bool
+	Query            string
+}
+
+func newPager(n, got int, query url.Values) pager {
+	p := pager{Page: n, HasPrev: n > 1, HasNext: got > pageSize}
+	if len(query) > 0 {
+		p.Query = query.Encode() + "&"
+	}
+	return p
+}
+
+func (p pager) PrevURL() string { return "?" + p.Query + "page=" + strconv.Itoa(p.Page-1) }
+func (p pager) NextURL() string { return "?" + p.Query + "page=" + strconv.Itoa(p.Page+1) }
 
 func (s *server) nextRun(j service.Job) string {
 	if !j.Enabled {
@@ -139,7 +153,7 @@ func (s *server) listPage(w http.ResponseWriter, r *http.Request, status int, ms
 		fail(w, r, "list jobs", err)
 		return
 	}
-	l := jobList{Page: n, HasPrev: n > 1, HasNext: len(jobs) > pageSize, Error: msg}
+	l := jobList{pager: newPager(n, len(jobs), nil), Error: msg}
 	jobs = jobs[:min(len(jobs), pageSize)]
 	ids := make([]int64, len(jobs))
 	for i, j := range jobs {

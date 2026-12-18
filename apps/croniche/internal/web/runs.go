@@ -18,17 +18,13 @@ import (
 const logTail = 256 << 10
 
 type jobDetail struct {
-	Job              service.Job
-	EnvKeys          []string
-	VarNames         []string
-	Next             []string // in the job's own zone
-	Runs             []service.Run
-	Page             int
-	HasPrev, HasNext bool
+	Job      service.Job
+	EnvKeys  []string
+	VarNames []string
+	Next     []string // in the job's own zone
+	Runs     []service.Run
+	pager
 }
-
-func (d jobDetail) Prev() int { return d.Page - 1 }
-func (d jobDetail) More() int { return d.Page + 1 }
 
 func (s *server) jobDetail(w http.ResponseWriter, r *http.Request) {
 	id, ok := formID(r, "id")
@@ -51,7 +47,7 @@ func (s *server) jobDetail(w http.ResponseWriter, r *http.Request) {
 		fail(w, r, "list runs", err)
 		return
 	}
-	d := jobDetail{Job: j, Page: n, HasPrev: n > 1, HasNext: len(runs) > pageSize, Runs: runs[:min(len(runs), pageSize)]}
+	d := jobDetail{Job: j, pager: newPager(n, len(runs), nil), Runs: runs[:min(len(runs), pageSize)]}
 	for k := range j.Env {
 		d.EnvKeys = append(d.EnvKeys, k)
 	}

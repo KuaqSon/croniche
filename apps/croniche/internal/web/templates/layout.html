@@ -33,3 +33,11 @@
 </body>
 </html>
 {{end}}
+
+{{define "pager"}}{{if or .HasPrev .HasNext}}
+<nav class="mt-4 flex items-center justify-end gap-2" aria-label="Pagination">
+<span class="mr-2 text-sm text-muted-foreground">Page {{.Page}}</span>
+{{if .HasPrev}}<a href="{{.PrevURL}}" class="inline-flex items-center justify-center gap-1.5 rounded-md text-sm font-medium whitespace-nowrap outline-none transition-all focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 h-8 border bg-background px-3 shadow-xs hover:bg-accent hover:text-accent-foreground dark:border-input dark:bg-input/30">{{template "icon-chevron-left"}}Previous</a>{{end}}
+{{if .HasNext}}<a href="{{.NextURL}}" class="inline-flex items-center justify-center gap-1.5 rounded-md text-sm font-medium whitespace-nowrap outline-none transition-all focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 h-8 border bg-background px-3 shadow-xs hover:bg-accent hover:text-accent-foreground dark:border-input dark:bg-input/30">Next{{template "icon-chevron-right"}}</a>{{end}}
+</nav>
+{{end}}{{end}}

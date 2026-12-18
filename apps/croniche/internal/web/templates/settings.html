@@ -1,0 +1,74 @@
+{{template "top" .}}
+{{with .Data}}
+<h1 class="text-3xl font-bold tracking-tight">Settings</h1>
+{{if .Saved}}<p role="status" class="mt-6 max-w-2xl rounded-md border px-3 py-2 text-sm">{{.Saved}}</p>{{end}}
+<div class="mt-6 grid max-w-2xl gap-6">
+<section class="rounded-xl border bg-card p-6 text-card-foreground shadow-sm">
+<h2 class="font-semibold leading-none">History &amp; logs</h2>
+<p class="mt-1.5 text-sm text-muted-foreground">How long finished runs are kept, and the most disk their logs may use in total.</p>
+<form method="post" action="/settings/retention" class="mt-6 grid gap-6">
+<div class="grid gap-2">
+<label for="retention_days" class="text-sm font-medium leading-none">Keep runs for (days)</label>
+<input id="retention_days" name="retention_days" type="number" value="{{.Days}}" autocomplete="off" min="1" max="3650" required inputmode="numeric" class="h-9 py-1 w-full rounded-md border border-input bg-transparent px-3 text-base shadow-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 md:text-sm dark:bg-input/30"{{if index .Errors "retention_days"}} aria-invalid="true" aria-describedby="retention_days-error"{{end}}>
+<p class="text-sm text-muted-foreground">Between 1 and 3650.</p>
+{{with index .Errors "retention_days"}}<p id="retention_days-error" class="text-sm text-destructive">{{.}}</p>{{end}}
+</div>
+<div class="grid gap-2">
+<label for="log_total_max_mib" class="text-sm font-medium leading-none">Total log size limit (MiB)</label>
+<input id="log_total_max_mib" name="log_total_max_mib" type="number" value="{{.MiB}}" autocomplete="off" min="10" required inputmode="numeric" class="h-9 py-1 w-full rounded-md border border-input bg-transparent px-3 text-base shadow-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 md:text-sm dark:bg-input/30"{{if index .Errors "log_total_max_mib"}} aria-invalid="true" aria-describedby="log_total_max_mib-error"{{end}}>
+<p class="text-sm text-muted-foreground">At least 10 MiB. The oldest logs are removed first.</p>
+{{with index .Errors "log_total_max_mib"}}<p id="log_total_max_mib-error" class="text-sm text-destructive">{{.}}</p>{{end}}
+</div>
+<div><button type="submit" class="inline-flex items-center justify-center gap-1.5 rounded-md text-sm font-medium whitespace-nowrap outline-none transition-all focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 h-9 gap-2 bg-primary px-4 py-2 text-primary-foreground hover:bg-primary/90">Save</button></div>
+</form>
+</section>
+<section class="rounded-xl border bg-card p-6 text-card-foreground shadow-sm">
+<h2 class="font-semibold leading-none">Telegram</h2>
+<p class="mt-1.5 text-sm text-muted-foreground">Get a message when a job fails.</p>
+{{if .TelegramError}}<p role="alert" class="mt-4 rounded-md border border-destructive/50 px-3 py-2 text-sm text-destructive">{{.TelegramError}}</p>{{end}}
+<form method="post" action="/settings/telegram" class="mt-6 grid gap-6">
+<div class="grid gap-2">
+<label for="chat_id" class="text-sm font-medium leading-none">Chat ID</label>
+<input id="chat_id" name="chat_id" type="text" value="{{.ChatID}}" autocomplete="off" spellcheck="false" class="h-9 py-1 w-full rounded-md border border-input bg-transparent px-3 text-base shadow-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 md:text-sm dark:bg-input/30"{{if index .Errors "chat_id"}} aria-invalid="true" aria-describedby="chat_id-error"{{end}}>
+<p class="text-sm text-muted-foreground">A number, or @channelname.</p>
+{{with index .Errors "chat_id"}}<p id="chat_id-error" class="text-sm text-destructive">{{.}}</p>{{end}}
+</div>
+<div class="grid gap-2">
+<label for="token" class="text-sm font-medium leading-none">Bot token</label>
+<input id="token" name="token" type="password" autocomplete="new-password" spellcheck="false" {{if .TokenSet}}placeholder="Leave empty to keep the current token"{{end}} class="h-9 py-1 w-full rounded-md border border-input bg-transparent px-3 text-base shadow-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 md:text-sm dark:bg-input/30"{{if index .Errors "token"}} aria-invalid="true" aria-describedby="token-error"{{end}}>
+{{with index .Errors "token"}}<p id="token-error" class="text-sm text-destructive">{{.}}</p>{{end}}
+<p class="text-sm text-muted-foreground">{{if .TokenSet}}Token is set. It cannot be viewed after saving.{{else}}Token is not set.{{end}}</p>
+</div>
+{{if .TokenSet}}<div class="flex items-center gap-2"><input id="clear" name="clear" type="checkbox" class="size-4 rounded-[4px] border border-input accent-primary"><label for="clear" class="text-sm">Remove the Telegram configuration</label></div>
+{{end}}<div><button type="submit" class="inline-flex items-center justify-center gap-1.5 rounded-md text-sm font-medium whitespace-nowrap outline-none transition-all focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 h-9 gap-2 bg-primary px-4 py-2 text-primary-foreground hover:bg-primary/90">Save</button></div>
+</form>
+{{if .TokenSet}}<form method="post" action="/settings/telegram/test" class="mt-4 border-t pt-4">
+<button type="submit" class="inline-flex items-center justify-center gap-1.5 rounded-md text-sm font-medium whitespace-nowrap outline-none transition-all focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 h-9 border bg-background px-4 py-2 shadow-xs hover:bg-accent hover:text-accent-foreground dark:border-input dark:bg-input/30">Send test message</button>
+</form>
+{{end}}</section>
+<section class="rounded-xl border bg-card p-6 text-card-foreground shadow-sm">
+<h2 class="font-semibold leading-none">Password</h2>
+<p class="mt-1.5 text-sm text-muted-foreground">Changing it signs out every other session.</p>
+<form method="post" action="/settings/password" class="mt-6 grid gap-6">
+<div class="grid gap-2">
+<label for="current" class="text-sm font-medium leading-none">Current password</label>
+<input id="current" name="current" type="password" autocomplete="current-password" required class="h-9 py-1 w-full rounded-md border border-input bg-transparent px-3 text-base shadow-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 md:text-sm dark:bg-input/30"{{if index .Errors "current"}} aria-invalid="true" aria-describedby="current-error"{{end}}>
+{{with index .Errors "current"}}<p id="current-error" class="text-sm text-destructive">{{.}}</p>{{end}}
+</div>
+<div class="grid gap-2">
+<label for="password" class="text-sm font-medium leading-none">New password</label>
+<input id="password" name="password" type="password" autocomplete="new-password" required minlength="12" class="h-9 py-1 w-full rounded-md border border-input bg-transparent px-3 text-base shadow-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 md:text-sm dark:bg-input/30"{{if index .Errors "password"}} aria-invalid="true" aria-describedby="password-error"{{end}}>
+<p class="text-sm text-muted-foreground">12 to 1024 printable ASCII characters.</p>
+{{with index .Errors "password"}}<p id="password-error" class="text-sm text-destructive">{{.}}</p>{{end}}
+</div>
+<div class="grid gap-2">
+<label for="confirm" class="text-sm font-medium leading-none">Confirm new password</label>
+<input id="confirm" name="confirm" type="password" autocomplete="new-password" required class="h-9 py-1 w-full rounded-md border border-input bg-transparent px-3 text-base shadow-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 md:text-sm dark:bg-input/30"{{if index .Errors "confirm"}} aria-invalid="true" aria-describedby="confirm-error"{{end}}>
+{{with index .Errors "confirm"}}<p id="confirm-error" class="text-sm text-destructive">{{.}}</p>{{end}}
+</div>
+<div><button type="submit" class="inline-flex items-center justify-center gap-1.5 rounded-md text-sm font-medium whitespace-nowrap outline-none transition-all focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 h-9 gap-2 bg-primary px-4 py-2 text-primary-foreground hover:bg-primary/90">Change password</button></div>
+</form>
+</section>
+</div>
+{{end}}
+{{template "bottom" .}}

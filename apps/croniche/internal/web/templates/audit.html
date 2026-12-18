@@ -1,0 +1,54 @@
+{{template "top" .}}
+{{with .Data}}
+<h1 class="text-3xl font-bold tracking-tight">Audit log</h1>
+<form method="get" action="/audit" class="mt-6 flex flex-wrap items-end gap-4">
+<div class="grid gap-2">
+<label for="target" class="text-sm font-medium leading-none">Target</label>
+<input id="target" name="target" value="{{.Target}}" placeholder="e.g. job:1" autocomplete="off" spellcheck="false" class="h-9 py-1 w-full rounded-md border border-input bg-transparent px-3 text-base shadow-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 md:text-sm dark:bg-input/30 font-mono">
+</div>
+<div class="grid gap-2">
+<label for="actor" class="text-sm font-medium leading-none">Actor</label>
+<select id="actor" name="actor" class="h-9 rounded-md border border-input bg-transparent px-3 text-sm shadow-xs outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 dark:bg-input/30">
+<option value="">All</option>
+<option value="user"{{if eq .Actor "user"}} selected{{end}}>user</option>
+<option value="cli"{{if eq .Actor "cli"}} selected{{end}}>cli</option>
+<option value="token"{{if eq .Actor "token"}} selected{{end}}>token</option>
+</select>
+</div>
+<button type="submit" class="inline-flex items-center justify-center gap-1.5 rounded-md text-sm font-medium whitespace-nowrap outline-none transition-all focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 h-9 border bg-background px-4 py-2 shadow-xs hover:bg-accent hover:text-accent-foreground dark:border-input dark:bg-input/30">Filter</button>
+</form>
+<div class="mt-6 overflow-x-auto rounded-md border">
+<table class="w-full text-sm">
+<thead>
+<tr class="border-b">
+<th class="h-10 px-2 text-left font-medium text-muted-foreground">Time</th>
+<th class="h-10 px-2 text-left font-medium text-muted-foreground">Actor</th>
+<th class="h-10 px-2 text-left font-medium text-muted-foreground">Action</th>
+<th class="h-10 px-2 text-left font-medium text-muted-foreground">Target</th>
+<th class="h-10 px-2 text-left font-medium text-muted-foreground">Changes</th>
+</tr>
+</thead>
+<tbody>
+{{range .Rows}}
+<tr class="border-b align-top last:border-b-0 hover:bg-muted/50">
+<td class="p-2 whitespace-nowrap">{{ts .CreatedAt}}</td>
+<td class="p-2 whitespace-nowrap">{{.Actor}}</td>
+<td class="p-2 font-mono text-xs">{{.Action}}</td>
+<td class="p-2 font-mono text-xs">{{if .JobID}}<a href="/jobs/{{.JobID}}" class="rounded-sm underline-offset-4 outline-none hover:underline focus-visible:ring-[3px] focus-visible:ring-ring/50">{{.Target}}</a>{{else}}{{.Target}}{{end}}</td>
+<td class="p-2">{{if or .Before .After}}<details>
+<summary class="cursor-pointer rounded-sm text-muted-foreground outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50">Changes</summary>
+<p class="mt-2 text-xs font-medium">Before</p>
+<pre class="mt-1 overflow-x-auto rounded-md bg-muted p-2 font-mono text-xs">{{if .Before}}{{.Before}}{{else}}&mdash;{{end}}</pre>
+<p class="mt-2 text-xs font-medium">After</p>
+<pre class="mt-1 overflow-x-auto rounded-md bg-muted p-2 font-mono text-xs">{{if .After}}{{.After}}{{else}}&mdash;{{end}}</pre>
+</details>{{else}}<span class="text-muted-foreground">&mdash;</span>{{end}}</td>
+</tr>
+{{else}}
+<tr><td colspan="5" class="p-8 text-center text-muted-foreground">No audit entries{{if or .Target .Actor}} match this filter{{end}}.</td></tr>
+{{end}}
+</tbody>
+</table>
+</div>
+{{template "pager" .}}
+{{end}}
+{{template "bottom" .}}
