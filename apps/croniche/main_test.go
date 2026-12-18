@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -389,13 +390,13 @@ func TestOpenBoxRefusesNewKeyWithTelegramToken(t *testing.T) {
 
 func TestServeRefusesForeignDataDir(t *testing.T) {
 	data := shortDir(t)
-	old := getuid
-	getuid = func() int { return os.Getuid() + 1 }
-	t.Cleanup(func() { getuid = old })
+	old := geteuid
+	geteuid = func() int { return os.Geteuid() + 1 }
+	t.Cleanup(func() { geteuid = old })
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	err := serve(ctx, serveConfig{dataDir: data, runnerSocket: filepath.Join(data, "r.sock"), keyPath: filepath.Join(data, "secret.key")})
-	if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("owned by uid %d", os.Getuid())) {
+	if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("owned by uid %d", os.Geteuid())) {
 		t.Fatalf("err = %v, want the owner's uid", err)
 	}
 	if entries, _ := os.ReadDir(data); len(entries) != 0 {
@@ -431,5 +432,27 @@ func TestServeStopsDuringStartup(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("serve did not stop within 1s")
+	}
+}
+
+func TestServeCreatesMissingDataDir(t *testing.T) {
+	data := filepath.Join(shortDir(t), "d")
+	_, _, stop := testServe(t, data)
+	if err := stop(); err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := os.Stat(data); err != nil || !fi.IsDir() {
+		t.Fatalf("data directory not created: %v", err)
+	}
+}
+
+func TestStartupErrKeepsRealFailures(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := startupErr(ctx, "step", fmt.Errorf("wrapped: %w", context.Canceled)); err != nil {
+		t.Errorf("cancelled step: %v", err)
+	}
+	if err := startupErr(ctx, "step", errors.New("disk full")); err == nil || !strings.Contains(err.Error(), "step: disk full") {
+		t.Errorf("real failure during shutdown: %v", err)
 	}
 }

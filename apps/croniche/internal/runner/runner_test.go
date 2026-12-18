@@ -535,3 +535,20 @@ func TestRunnerAcceptRetriesTemporaryErrors(t *testing.T) {
 	default:
 	}
 }
+
+func TestRunnerBackoffStopsOnCancel(t *testing.T) {
+	l, _ := listen(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- Serve(ctx, &flakyListener{Listener: l, fails: 1 << 30}) }()
+	time.Sleep(1500 * time.Millisecond) // the pause has reached its 1 s cap
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Serve: %v", err)
+		}
+	case <-time.After(300 * time.Millisecond):
+		t.Fatal("Serve kept backing off after cancel")
+	}
+}

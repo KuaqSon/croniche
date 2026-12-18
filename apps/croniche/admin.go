@@ -19,6 +19,9 @@ import (
 // maxPasswordInput bounds what is read from a pipe; the service enforces the real limit.
 const maxPasswordInput = 4096
 
+// geteuid is replaced in tests to stand for another user.
+var geteuid = os.Geteuid
+
 // checkOwner refuses a data directory that uid does not own: files created by
 // another user (root, typically) would stop "serve" from opening the database.
 func checkOwner(dir string, uid int) error {
@@ -41,7 +44,7 @@ func setAdmin(ctx context.Context, dataDir, username string, stdin *os.File, std
 	if err := service.ValidateUsername(username); err != nil { // before the prompt, like every check below
 		return err
 	}
-	if err := checkOwner(dataDir, os.Geteuid()); err != nil {
+	if err := checkOwner(dataDir, geteuid()); err != nil {
 		return err
 	}
 	syscall.Umask(0o077)

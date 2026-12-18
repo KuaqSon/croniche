@@ -5,10 +5,10 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
-	"os"
 	"strconv"
 	"sync"
 	"syscall"
@@ -26,9 +26,6 @@ const (
 	cleanupEvery    = time.Hour
 	shutdownTimeout = 5 * time.Second
 )
-
-// getuid is replaced in tests to stand for another user.
-var getuid = os.Getuid
 
 type serveConfig struct {
 	dataDir, runnerSocket, keyPath string
@@ -81,7 +78,7 @@ func newHTTPServer(h http.Handler) *http.Server {
 // startupErr reports a failed startup step, unless a stop signal cancelled it:
 // the step's transaction rolled back, so serve stops cleanly instead.
 func startupErr(ctx context.Context, step string, err error) error {
-	if ctx.Err() != nil {
+	if ctx.Err() != nil && errors.Is(err, context.Canceled) {
 		slog.Info("stopped during startup")
 		return nil
 	}
@@ -90,7 +87,8 @@ func startupErr(ctx context.Context, step string, err error) error {
 
 // serve runs the scheduler until ctx is cancelled, then shuts down in order.
 func serve(ctx context.Context, c serveConfig) error {
-	if err := checkOwner(c.dataDir, getuid()); err != nil {
+	// A missing directory is created below, by the user running serve.
+	if err := checkOwner(c.dataDir, geteuid()); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
 	syscall.Umask(0o077)

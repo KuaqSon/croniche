@@ -101,7 +101,7 @@ Run from `apps/croniche/`:
 - CSS (after changing templates or `internal/web/styles/app.css`): `go generate ./internal/web`; check it is current with `CRONICHE_CSS=1 go test -run CSSUpToDate ./internal/web/`
 - MCP: create a token on the Tokens page, then point an MCP client (streamable HTTP) at `http://127.0.0.1:<port>/mcp` with the header `Authorization: Bearer <token>`
 - E2E (real binaries, about a minute): `CRONICHE_E2E=1 go test -run E2E -v .`
-- Isolation (needs Linux and root, so use Docker): `docker run --rm -v "$PWD":/src:ro -w /src -e CRONICHE_ISOLATION=1 golang:1.27 go test -run Isolation -v .`
+- Isolation (needs Linux and root, so use Docker): `docker run --rm -v "$PWD":/src:ro -w /src -e CRONICHE_ISOLATION=1 golang:1.27 go test -run 'Isolation|NotDumpable' -v .`
 
 The shipped binary is built with `CGO_ENABLED=0` and must not need CGO.
 
