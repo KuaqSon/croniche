@@ -1,0 +1,261 @@
+package web
+
+import (
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"slices"
+	"sort"
+	"strconv"
+
+	"github.com/KuaqSon/croniche/apps/croniche/internal/service"
+)
+
+type changeRow struct {
+	service.Change
+	JobName  string // the job's name, or the proposed name for a create
+	Proposer string
+}
+
+type changesData struct {
+	pager
+	Rows []changeRow
+	All  bool
+}
+
+// diffRow is one field of a change: Current is what the job has now, Proposed what the agent wants.
+type diffRow struct {
+	Field             string
+	Current, Proposed string
+	Changed           bool
+}
+
+type changeData struct {
+	Change           service.Change
+	Proposer         string
+	JobName          string
+	JobGone          bool // an update or delete whose job no longer exists
+	ShowCur, ShowNew bool
+	Rows             []diffRow
+	Added, Removed   []string // variable names
+	Attached         []string // a delete's variables
+}
+
+func (s *server) changeNames(r *http.Request) (map[int64]string, error) {
+	ts, err := s.svc.ListTokens(r.Context())
+	if err != nil {
+		return nil, err
+	}
+	m := make(map[int64]string, len(ts))
+	for _, t := range ts {
+		m[t.ID] = t.Name
+	}
+	return m, nil
+}
+
+func proposer(names map[int64]string, id int64) string {
+	if n, ok := names[id]; ok {
+		return n
+	}
+	return "token #" + strconv.FormatInt(id, 10)
+}
+
+func (s *server) changes(w http.ResponseWriter, r *http.Request) {
+	all := r.FormValue("status") == "all"
+	status, q := "pending", url.Values{}
+	if all {
+		status = ""
+		q.Set("status", "all")
+	}
+	n := pageNum(r)
+	cs, err := s.svc.ListChanges(r.Context(), status, pageSize+1, (n-1)*pageSize)
+	if err != nil {
+		fail(w, r, "list changes", err)
+		return
+	}
+	names, err := s.changeNames(r)
+	if err != nil {
+		fail(w, r, "list tokens", err)
+		return
+	}
+	rows := make([]changeRow, min(len(cs), pageSize))
+	for i := range rows {
+		c := cs[i]
+		rows[i] = changeRow{Change: c, JobName: c.Proposed.Name, Proposer: proposer(names, c.TokenID)}
+		if c.JobID != nil {
+			if j, err := s.svc.GetJob(r.Context(), *c.JobID); err == nil {
+				rows[i].JobName = j.Name
+			} else if !errors.Is(err, service.ErrNotFound) {
+				fail(w, r, "get job", err)
+				return
+			} else if c.Action == "delete" {
+				rows[i].JobName = "(deleted)"
+			}
+		}
+	}
+	s.page(w, r, http.StatusOK, "changes.html", "Approvals", "changes", changesData{newPager(n, len(cs), q), rows, all})
+}
+
+const (
+	absent  = "—"
+	jobGone = "job deleted"
+)
+
+func shown(v string) string {
+	if v == "" {
+		return "(empty)"
+	}
+	return v
+}
+
+// fields lists the job fields in display order; cur and prop are the values on each side.
+func fields(in service.JobInput) [][2]string {
+	return [][2]string{
+		{"Name", in.Name}, {"Schedule", in.Schedule}, {"Timezone", in.Timezone}, {"Command", in.Command},
+		{"Workdir", in.Workdir}, {"Timeout (s)", strconv.Itoa(in.TimeoutSec)}, {"Enabled", strconv.FormatBool(in.Enabled)},
+	}
+}
+
+func (s *server) change(w http.ResponseWriter, r *http.Request) {
+	id, ok := formID(r, "id")
+	if !ok {
+		notFound(w)
+		return
+	}
+	c, err := s.svc.GetChange(r.Context(), id)
+	if errors.Is(err, service.ErrNotFound) {
+		notFound(w)
+		return
+	} else if err != nil {
+		fail(w, r, "get change", err)
+		return
+	}
+	names, err := s.changeNames(r)
+	if err != nil {
+		fail(w, r, "list tokens", err)
+		return
+	}
+	vars, err := s.svc.ListVariables(r.Context())
+	if err != nil {
+		fail(w, r, "list variables", err)
+		return
+	}
+	vname := map[int64]string{}
+	for _, v := range vars {
+		vname[v.ID] = v.Name
+	}
+	d := changeData{Change: c, Proposer: proposer(names, c.TokenID), JobName: c.Proposed.Name,
+		ShowCur: c.Action != "create", ShowNew: c.Action != "delete"}
+	var cur service.JobInput
+	if c.JobID != nil && c.Action != "create" {
+		j, err := s.svc.GetJob(r.Context(), *c.JobID)
+		switch {
+		case err == nil:
+			cur, d.JobName = j.JobInput, j.Name
+		case errors.Is(err, service.ErrNotFound):
+			d.JobGone = true
+		default:
+			fail(w, r, "get job", err)
+			return
+		}
+	}
+	prop := c.Proposed
+	if c.Action == "delete" {
+		prop = cur
+	}
+	cf, pf := fields(cur), fields(prop)
+	for i := range pf {
+		row := diffRow{Field: pf[i][0], Current: cf[i][1], Proposed: pf[i][1]}
+		if c.Action == "create" {
+			row.Current = ""
+		}
+		if d.JobGone {
+			row.Current = jobGone
+		}
+		row.Changed = c.Action == "update" && !d.JobGone && row.Current != row.Proposed
+		d.Rows = append(d.Rows, row)
+	}
+	d.Rows = append(d.Rows, envRows(c.Action, d.JobGone, cur.Env, prop.Env)...)
+	if c.Action == "update" || c.Action == "create" {
+		for _, vid := range prop.VariableIDs {
+			if !slices.Contains(cur.VariableIDs, vid) || c.Action == "create" {
+				d.Added = append(d.Added, vname[vid])
+			}
+		}
+		if c.Action == "update" {
+			for _, vid := range cur.VariableIDs {
+				if !slices.Contains(prop.VariableIDs, vid) {
+					d.Removed = append(d.Removed, vname[vid])
+				}
+			}
+		}
+	} else {
+		for _, vid := range cur.VariableIDs {
+			d.Attached = append(d.Attached, vname[vid])
+		}
+	}
+	s.page(w, r, http.StatusOK, "change.html", fmt.Sprintf("Change #%d", c.ID), "changes", d)
+}
+
+// envRows gives one row per key of either side; an unset side shows a dash.
+func envRows(action string, gone bool, cur, prop map[string]string) []diffRow {
+	keys := map[string]bool{}
+	for k := range cur {
+		keys[k] = true
+	}
+	for k := range prop {
+		keys[k] = true
+	}
+	sorted := make([]string, 0, len(keys))
+	for k := range keys {
+		sorted = append(sorted, k)
+	}
+	sort.Strings(sorted)
+	var out []diffRow
+	for _, k := range sorted {
+		cv, cok := cur[k]
+		pv, pok := prop[k]
+		row := diffRow{Field: "env " + k, Current: absent, Proposed: absent}
+		if cok {
+			row.Current = shown(cv)
+		}
+		if pok {
+			row.Proposed = shown(pv)
+		}
+		if gone {
+			row.Current = jobGone
+		}
+		row.Changed = action == "update" && !gone && (cok != pok || cv != pv)
+		out = append(out, row)
+	}
+	return out
+}
+
+func (s *server) decide(approve bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id, ok := formID(r, "id")
+		if !ok {
+			notFound(w)
+			return
+		}
+		var err error
+		if approve {
+			_, err = s.svc.ApproveChange(r.Context(), actor(r), id)
+		} else {
+			err = s.svc.RejectChange(r.Context(), actor(r), id)
+		}
+		switch {
+		case err == nil, errors.Is(err, service.ErrChangeStale):
+			http.Redirect(w, r, fmt.Sprintf("/changes/%d", id), http.StatusSeeOther)
+		case errors.Is(err, service.ErrNotFound):
+			notFound(w)
+		case errors.Is(err, service.ErrChangeClosed):
+			http.Error(w, "This change is no longer pending.", http.StatusConflict)
+		case errors.Is(err, service.ErrJobRunning):
+			http.Error(w, "The job is running. Try again when it has finished.", http.StatusConflict)
+		default:
+			fail(w, r, "decide change", err)
+		}
+	}
+}

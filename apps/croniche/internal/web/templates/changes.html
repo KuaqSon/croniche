@@ -1,0 +1,40 @@
+{{define "change-badge"}}{{if eq . "approved"}}<span class="inline-flex items-center rounded-md border border-transparent bg-primary px-2 py-0.5 text-xs font-medium text-primary-foreground">{{.}}</span>{{else if or (eq . "rejected") (eq . "stale") (eq . "delete")}}<span class="inline-flex items-center rounded-md border border-transparent bg-destructive px-2 py-0.5 text-xs font-medium text-white">{{.}}</span>{{else if or (eq . "create") (eq . "update")}}<span class="inline-flex items-center rounded-md border px-2 py-0.5 text-xs font-medium text-foreground">{{.}}</span>{{else}}<span class="inline-flex items-center rounded-md border border-transparent bg-secondary px-2 py-0.5 text-xs font-medium text-secondary-foreground">{{.}}</span>{{end}}{{end}}
+{{template "top" .}}
+{{with .Data}}
+<h1 class="text-3xl font-bold tracking-tight">Approvals</h1>
+<p class="mt-2 max-w-2xl text-sm text-muted-foreground">Job changes proposed by AI agents. Nothing is applied until you approve it.</p>
+<div class="mt-6 flex gap-2 text-sm" role="group" aria-label="Filter">
+<a href="/changes"{{if not .All}} aria-current="page"{{end}} class="rounded-md font-medium outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 {{if .All}}text-muted-foreground hover:text-foreground{{else}}text-foreground{{end}}">Pending</a>
+<a href="/changes?status=all"{{if .All}} aria-current="page"{{end}} class="rounded-md font-medium outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 {{if .All}}text-foreground{{else}}text-muted-foreground hover:text-foreground{{end}}">All</a>
+</div>
+<div class="mt-4 relative overflow-x-auto rounded-md border">
+<table class="w-full text-sm">
+<thead>
+<tr class="border-b">
+<th class="h-10 px-2 text-left font-medium text-muted-foreground">ID</th>
+<th class="h-10 px-2 text-left font-medium text-muted-foreground">Action</th>
+<th class="h-10 px-2 text-left font-medium text-muted-foreground">Job</th>
+<th class="h-10 px-2 text-left font-medium text-muted-foreground">Proposed by</th>
+<th class="h-10 px-2 text-left font-medium text-muted-foreground">Created</th>
+<th class="h-10 px-2 text-left font-medium text-muted-foreground">Status</th>
+</tr>
+</thead>
+<tbody>
+{{range .Rows}}
+<tr class="border-b last:border-b-0 hover:bg-muted/50">
+<td class="p-2 font-mono text-xs"><a href="/changes/{{.ID}}" class="rounded-sm underline-offset-4 outline-none hover:underline focus-visible:ring-[3px] focus-visible:ring-ring/50">#{{.ID}}</a></td>
+<td class="p-2">{{template "change-badge" .Action}}</td>
+<td class="p-2">{{.JobName}}</td>
+<td class="p-2">{{.Proposer}}</td>
+<td class="p-2 whitespace-nowrap">{{ts .CreatedAt}}</td>
+<td class="p-2">{{template "change-badge" .Status}}</td>
+</tr>
+{{else}}
+<tr><td colspan="6" class="p-8 text-center text-muted-foreground">{{if .All}}No changes yet.{{else}}No changes waiting for approval.{{end}}</td></tr>
+{{end}}
+</tbody>
+</table>
+</div>
+{{template "pager" .}}
+{{end}}
+{{template "bottom" .}}

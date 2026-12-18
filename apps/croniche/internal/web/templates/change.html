@@ -1,0 +1,59 @@
+{{template "top" .}}
+{{with .Data}}{{$d := .}}
+<nav aria-label="Breadcrumb" class="text-sm text-muted-foreground">
+<a href="/changes" class="rounded-sm outline-none hover:underline focus-visible:ring-[3px] focus-visible:ring-ring/50">Approvals</a>
+<span aria-hidden="true">/</span> <span class="text-foreground">Change {{.Change.ID}}</span>
+</nav>
+<div class="mt-2 flex items-center gap-3">
+<h1 class="text-3xl font-bold tracking-tight">Change #{{.Change.ID}}</h1>
+{{template "change-badge" .Change.Action}}
+{{template "change-badge" .Change.Status}}
+</div>
+<p class="mt-2 text-sm text-muted-foreground">Proposed by {{.Proposer}} {{ts .Change.CreatedAt}}{{if .JobName}} for {{if and .Change.JobID (not .JobGone)}}<a href="/jobs/{{.Change.JobID}}" class="underline-offset-4 hover:underline">{{.JobName}}</a>{{else}}{{.JobName}}{{end}}{{end}}.{{if .Change.ReviewedAt}} Reviewed {{tsp .Change.ReviewedAt}}.{{end}}</p>
+{{if .Change.Reason}}<p role="alert" class="mt-4 max-w-3xl rounded-md border border-destructive/50 px-3 py-2 text-sm text-destructive">{{.Change.Reason}}</p>{{end}}
+{{if .JobGone}}<p class="mt-4 max-w-3xl rounded-md border px-3 py-2 text-sm text-muted-foreground">The job was deleted, so there are no current values: job deleted.</p>{{end}}
+{{if eq .Change.Action "delete"}}<p role="alert" class="mt-4 max-w-3xl rounded-md border border-destructive/50 px-3 py-2 text-sm text-destructive">Approving deletes this job, its run history and its logs.</p>{{end}}
+
+<div class="mt-6 relative overflow-x-auto rounded-md border">
+<table class="w-full text-sm">
+<thead>
+<tr class="border-b">
+<th class="h-10 px-2 text-left font-medium text-muted-foreground">Field</th>
+{{if .ShowCur}}<th class="h-10 px-2 text-left font-medium text-muted-foreground">Current</th>{{end}}
+{{if .ShowNew}}<th class="h-10 px-2 text-left font-medium text-muted-foreground">Proposed</th>{{end}}
+</tr>
+</thead>
+<tbody>
+{{range .Rows}}
+<tr class="border-b align-top last:border-b-0{{if .Changed}} bg-muted{{end}}">
+<td class="p-2 whitespace-nowrap font-medium">{{.Field}}{{if not .Changed}}{{if and $d.ShowCur $d.ShowNew}} <span class="text-xs font-normal text-muted-foreground">unchanged</span>{{end}}{{end}}</td>
+{{if $d.ShowCur}}<td class="p-2"><pre class="font-mono text-xs whitespace-pre-wrap break-all">{{.Current}}</pre></td>{{end}}
+{{if $d.ShowNew}}<td class="p-2"><pre class="font-mono text-xs whitespace-pre-wrap break-all">{{.Proposed}}</pre></td>{{end}}
+</tr>
+{{end}}
+</tbody>
+</table>
+</div>
+
+<div class="mt-6 grid max-w-3xl gap-4 sm:grid-cols-2">
+{{if eq .Change.Action "delete"}}
+<section aria-labelledby="attached-h"><h2 id="attached-h" class="text-sm font-medium">Variables</h2>
+<ul class="mt-2 text-sm font-mono">{{range .Attached}}<li>{{.}}</li>{{else}}<li class="text-muted-foreground">None</li>{{end}}</ul></section>
+{{else}}
+<section aria-labelledby="added-h"><h2 id="added-h" class="text-sm font-medium">Added</h2>
+<ul class="mt-2 text-sm font-mono">{{range .Added}}<li>{{.}}</li>{{else}}<li class="text-muted-foreground">None</li>{{end}}</ul></section>
+{{if eq .Change.Action "update"}}<section aria-labelledby="removed-h"><h2 id="removed-h" class="text-sm font-medium">Removed</h2>
+<ul class="mt-2 text-sm font-mono">{{range .Removed}}<li>{{.}}</li>{{else}}<li class="text-muted-foreground">None</li>{{end}}</ul></section>{{end}}
+{{end}}
+</div>
+<p class="mt-2 text-sm text-muted-foreground">Variables are shown by name only.</p>
+
+{{if eq .Change.Status "pending"}}
+<div class="mt-8 flex items-center gap-2">
+<form method="post" action="/changes/{{.Change.ID}}/approve" data-confirm="Approve change #{{.Change.ID}}?"><button type="submit" class="inline-flex items-center justify-center gap-1.5 rounded-md text-sm font-medium whitespace-nowrap outline-none transition-all focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 h-9 gap-2 bg-primary px-4 py-2 text-primary-foreground hover:bg-primary/90">Approve</button></form>
+<form method="post" action="/changes/{{.Change.ID}}/reject"><button type="submit" class="inline-flex items-center justify-center gap-1.5 rounded-md text-sm font-medium whitespace-nowrap outline-none transition-all focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 h-9 border bg-background px-4 py-2 shadow-xs hover:bg-accent hover:text-accent-foreground dark:border-input dark:bg-input/30">Reject</button></form>
+</div>
+{{end}}
+<p class="mt-6 max-w-3xl text-sm text-muted-foreground">The agent cannot see variable values. Review the command carefully before approving.</p>
+{{end}}
+{{template "bottom" .}}

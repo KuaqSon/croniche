@@ -36,12 +36,13 @@ var templates = template.Must(template.New("").Funcs(template.FuncMap{
 	"bytes": byteSize,
 }).ParseFS(templateFS, "templates/*.html"))
 
-// page is the data every signed-in page gets. Nav is jobs, variables, audit, tokens or settings.
+// page is the data every signed-in page gets. Nav is jobs, variables, audit, changes, tokens or settings.
 type page struct {
-	Title, Nav string
-	User       service.User
-	Data       any
-	Refresh    bool // ask the browser to reload every 5 seconds
+	Title, Nav   string
+	User         service.User
+	Data         any
+	Refresh      bool // ask the browser to reload every 5 seconds
+	PendingCount int  // changes proposed by agents and waiting for approval
 }
 
 // ts renders a UTC time that app.js shows in the viewer's zone.
@@ -134,6 +135,10 @@ func New(svc *service.Service, now func() time.Time) http.Handler {
 	mux.HandleFunc("POST /settings/telegram/test", s.telegramTest)
 	mux.HandleFunc("POST /settings/password", s.changePassword)
 	mux.HandleFunc("GET /audit", s.audit)
+	mux.HandleFunc("GET /changes", s.changes)
+	mux.HandleFunc("GET /changes/{id}", s.change)
+	mux.HandleFunc("POST /changes/{id}/approve", s.decide(true))
+	mux.HandleFunc("POST /changes/{id}/reject", s.decide(false))
 	mux.HandleFunc("GET /tokens", s.tokens)
 	mux.HandleFunc("POST /tokens", s.createToken)
 	mux.HandleFunc("POST /tokens/{id}/revoke", s.revokeToken)
@@ -211,7 +216,12 @@ func render(w http.ResponseWriter, r *http.Request, status int, name string, dat
 
 // page renders a signed-in page inside the layout.
 func (s *server) page(w http.ResponseWriter, r *http.Request, status int, tmpl, title, nav string, data any) {
-	render(w, r, status, tmpl, page{Title: title, Nav: nav, User: userFrom(r.Context()), Data: data})
+	n, err := s.svc.CountPendingChanges(r.Context())
+	if err != nil {
+		fail(w, r, "count changes", err)
+		return
+	}
+	render(w, r, status, tmpl, page{Title: title, Nav: nav, User: userFrom(r.Context()), Data: data, PendingCount: n})
 }
 
 func loginForm(w http.ResponseWriter, r *http.Request, status int, msg string) {
