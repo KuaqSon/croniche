@@ -1,0 +1,32 @@
+{{template "top" .}}
+<div class="flex items-center justify-between gap-4">
+<h1 class="text-3xl font-bold tracking-tight">Variables</h1>
+<a href="/variables/new" class="inline-flex items-center justify-center gap-1.5 rounded-md text-sm font-medium whitespace-nowrap outline-none transition-all focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 h-9 gap-2 bg-primary px-4 py-2 text-primary-foreground hover:bg-primary/90">{{template "icon-plus"}}New variable</a>
+</div>
+{{with .Data}}
+<div class="mt-6 overflow-x-auto rounded-md border">
+<table class="w-full text-sm">
+<thead>
+<tr class="border-b">
+<th class="h-10 px-2 text-left font-medium text-muted-foreground">Name</th>
+<th class="h-10 px-2 text-left font-medium text-muted-foreground">Kind</th>
+<th class="h-10 px-2 text-left font-medium text-muted-foreground">Description</th>
+<th class="h-10 px-2 text-left font-medium text-muted-foreground">Used by</th>
+</tr>
+</thead>
+<tbody>
+{{range .}}
+<tr class="border-b last:border-b-0 hover:bg-muted/50">
+<td class="p-2"><a href="/variables/{{.ID}}/edit" class="rounded-sm font-mono font-medium outline-none hover:underline focus-visible:ring-[3px] focus-visible:ring-ring/50">{{.Name}}</a></td>
+<td class="p-2"><span class="inline-flex items-center rounded-md border px-2 py-0.5 text-xs font-medium text-foreground">{{.Kind}}</span></td>
+<td class="p-2 text-muted-foreground">{{.Description}}</td>
+<td class="p-2">{{range $i, $j := .Jobs}}{{if $i}}, {{end}}<a href="/jobs/{{$j.ID}}" class="rounded-sm underline-offset-4 outline-none hover:underline focus-visible:ring-[3px] focus-visible:ring-ring/50">{{$j.Name}}</a>{{else}}<span class="text-muted-foreground">&mdash;</span>{{end}}</td>
+</tr>
+{{else}}
+<tr><td colspan="4" class="p-8 text-center text-muted-foreground">No variables yet.</td></tr>
+{{end}}
+</tbody>
+</table>
+</div>
+{{end}}
+{{template "bottom" .}}

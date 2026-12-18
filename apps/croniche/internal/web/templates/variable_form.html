@@ -1,0 +1,41 @@
+{{template "top" .}}
+{{with .Data}}
+<h1 class="text-3xl font-bold tracking-tight">{{.Heading}}</h1>
+{{if .Error}}<p role="alert" class="mt-6 max-w-2xl rounded-md border border-destructive/50 px-3 py-2 text-sm text-destructive">{{.Error}}</p>{{end}}
+{{if .Jobs}}<p class="mt-6 max-w-2xl text-sm text-muted-foreground">Currently used by {{range $i, $j := .Jobs}}{{if $i}}, {{end}}<a href="/jobs/{{$j.ID}}" class="text-foreground underline underline-offset-4">{{$j.Name}}</a>{{end}}.</p>{{end}}
+<form method="post" action="{{.Action}}" class="mt-6 grid max-w-2xl gap-6">
+<div class="grid gap-2">
+<label for="name" class="text-sm font-medium leading-none">Name</label>
+<input id="name" name="name" value="{{.Name}}" maxlength="200" required autofocus autocomplete="off" spellcheck="false" class="h-9 py-1 font-mono w-full rounded-md border border-input bg-transparent px-3 text-base shadow-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 md:text-sm dark:bg-input/30"{{if index .Errors "name"}} aria-invalid="true" aria-describedby="name-error"{{end}}>
+<p class="text-sm text-muted-foreground">Uppercase letters, digits and underscores, e.g. API_BASE_URL.</p>
+{{with index .Errors "name"}}<p id="name-error" class="text-sm text-destructive">{{.}}</p>{{end}}
+</div>
+<fieldset class="grid gap-2">
+<legend class="mb-1 text-sm font-medium leading-none">Kind</legend>
+<div class="flex items-center gap-2"><input id="kind-plain" name="kind" value="plain" type="radio"{{if ne .Kind "secret"}} checked{{end}} class="size-4 border border-input accent-primary"><label for="kind-plain" class="text-sm">plain</label></div>
+<div class="flex items-center gap-2"><input id="kind-secret" name="kind" value="secret" type="radio"{{if eq .Kind "secret"}} checked{{end}} class="size-4 border border-input accent-primary"><label for="kind-secret" class="text-sm">secret</label></div>
+{{with index .Errors "kind"}}<p class="text-sm text-destructive">{{.}}</p>{{end}}
+</fieldset>
+<div class="grid gap-2">
+<label for="value" class="text-sm font-medium leading-none">Value</label>
+<textarea id="value" name="value" rows="4" spellcheck="false" autocomplete="off"{{if .StoredSecret}} placeholder="Leave empty to keep the current value"{{end}} class="min-h-16 py-2 font-mono w-full rounded-md border border-input bg-transparent px-3 text-base shadow-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 md:text-sm dark:bg-input/30"{{if index .Errors "value"}} aria-invalid="true" aria-describedby="value-error"{{end}}>{{.Value}}</textarea>
+<p class="text-sm text-muted-foreground">{{if .StoredSecret}}Secret values cannot be viewed after saving.{{else if .ID}}Leave empty to keep the current value. Secret values cannot be viewed after saving.{{else}}Secret values cannot be viewed after saving.{{end}}</p>
+{{with index .Errors "value"}}<p id="value-error" class="text-sm text-destructive">{{.}}</p>{{end}}
+</div>
+<div class="grid gap-2">
+<label for="description" class="text-sm font-medium leading-none">Description</label>
+<input id="description" name="description" value="{{.Description}}" autocomplete="off" class="h-9 py-1 w-full rounded-md border border-input bg-transparent px-3 text-base shadow-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 md:text-sm dark:bg-input/30"{{if index .Errors "description"}} aria-invalid="true" aria-describedby="description-error"{{end}}>
+{{with index .Errors "description"}}<p id="description-error" class="text-sm text-destructive">{{.}}</p>{{end}}
+</div>
+<div class="flex items-center gap-2">
+<button type="submit" class="inline-flex items-center justify-center gap-1.5 rounded-md text-sm font-medium whitespace-nowrap outline-none transition-all focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 h-9 gap-2 bg-primary px-4 py-2 text-primary-foreground hover:bg-primary/90">Save</button>
+<a href="/variables" class="inline-flex items-center justify-center gap-1.5 rounded-md text-sm font-medium whitespace-nowrap outline-none transition-all focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 h-9 px-4 py-2 hover:bg-accent hover:text-accent-foreground">Cancel</a>
+</div>
+</form>
+{{if .ID}}
+<form method="post" action="/variables/{{.ID}}/delete" data-confirm="Delete variable {{.Name}}?" class="mt-10 max-w-2xl border-t pt-6">
+<button type="submit" class="inline-flex items-center justify-center gap-1.5 rounded-md text-sm font-medium whitespace-nowrap outline-none transition-all focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 h-9 gap-2 bg-destructive px-4 py-2 text-white hover:bg-destructive/90">{{template "icon-trash-2"}}Delete variable</button>
+</form>
+{{end}}
+{{end}}
+{{template "bottom" .}}
