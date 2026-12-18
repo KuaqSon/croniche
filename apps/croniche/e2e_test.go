@@ -650,3 +650,68 @@ func TestE2EMCPAgentFlow(t *testing.T) {
 	}
 	srv.stop(syscall.SIGTERM, 15*time.Second)
 }
+
+// Stopping a run from the web UI kills its process and records it as interrupted.
+func TestE2EStopRun(t *testing.T) {
+	e := newE2E(t)
+	e.startRunner(t)
+	first := e.startServe(t)
+	first.addr(t)
+	first.stop(syscall.SIGTERM, 15*time.Second)
+	if out, err := e.admin(t, "correct horse 42"); err != nil {
+		t.Fatalf("admin: %v\n%s", err, out)
+	}
+	srv := e.startServe(t)
+	addr := srv.addr(t)
+
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := client.PostForm("http://"+addr+"/login", url.Values{"username": {"admin"}, "password": {"correct horse 42"}})
+	if err != nil || len(resp.Cookies()) != 1 {
+		t.Fatalf("login: %v %v", err, resp)
+	}
+	resp.Body.Close()
+	cookie := resp.Cookies()[0].Name + "=" + resp.Cookies()[0].Value
+	must := func(r *http.Response, want int, what string) {
+		t.Helper()
+		if r.StatusCode != want {
+			t.Fatalf("%s: %d, want %d\n%s", what, r.StatusCode, want, srv.out)
+		}
+	}
+	must(post(t, addr, "/jobs", cookie, url.Values{"name": {"stopper"}, "schedule": {"0 0 1 1 *"}, "timezone": {"UTC"},
+		"command": {"sleep 60"}, "timeout_sec": {"120"}, "enabled": {"1"}, "retry_max": {"2"}}), 303, "create job")
+	db := openRO(t, e.data)
+	var jobID int
+	if err := db.QueryRow(`SELECT id FROM jobs WHERE name='stopper'`).Scan(&jobID); err != nil {
+		t.Fatal(err)
+	}
+	r := post(t, addr, "/jobs/"+strconv.Itoa(jobID)+"/run", cookie, url.Values{})
+	must(r, 303, "run now")
+	runPath := r.Header.Get("Location")
+	waitFor(t, 10*time.Second, "sleep 60 to start", func() bool { return sleeping("60") }, srv)
+	if page := getBody(t, addr, runPath, cookie); !strings.Contains(page, `action="`+runPath+`/stop"`) {
+		t.Fatalf("run page lacks Stop:\n%s", page)
+	}
+
+	begin := time.Now()
+	r = post(t, addr, runPath+"/stop", cookie, url.Values{})
+	must(r, 303, "stop")
+	if loc := r.Header.Get("Location"); loc != runPath {
+		t.Errorf("stop redirect %q", loc)
+	}
+	waitFor(t, 3*time.Second, "the run to be interrupted", func() bool { return runStatus(db, "stopper") == "interrupted" }, srv)
+	waitFor(t, 3*time.Second, "sleep 60 to die", func() bool { return !sleeping("60") })
+	if d := time.Since(begin); d > 3*time.Second {
+		t.Errorf("stop took %v", d)
+	}
+	var reason string
+	var n int
+	db.QueryRow(`SELECT reason FROM runs WHERE job_id=? ORDER BY id DESC LIMIT 1`, jobID).Scan(&reason)
+	db.QueryRow(`SELECT COUNT(*) FROM runs WHERE job_id=?`, jobID).Scan(&n)
+	if reason != "stopped by user" || n != 1 {
+		t.Errorf("reason %q, runs %d", reason, n)
+	}
+	if page := getBody(t, addr, runPath, cookie); strings.Contains(page, `action="`+runPath+`/stop"`) {
+		t.Error("finished run still shows Stop")
+	}
+	srv.stop(syscall.SIGTERM, 15*time.Second)
+}

@@ -61,7 +61,7 @@
 <td class="p-2">{{template "status-badge" .Status}}</td>
 <td class="p-2">{{if .ExitCode}}{{.ExitCode}}{{else}}<span class="text-muted-foreground">&mdash;</span>{{end}}</td>
 <td class="p-2">{{.Trigger}}</td>
-<td class="p-2"><a href="/runs/{{.ID}}" class="rounded-sm font-medium outline-none hover:underline focus-visible:ring-[3px] focus-visible:ring-ring/50">Details<span class="sr-only"> of run {{.ID}}</span></a></td>
+<td class="p-2"><div class="flex items-center gap-2"><a href="/runs/{{.ID}}" class="rounded-sm font-medium outline-none hover:underline focus-visible:ring-[3px] focus-visible:ring-ring/50">Details<span class="sr-only"> of run {{.ID}}</span></a>{{if eq .Status "running"}}{{template "stop-run" .}}{{end}}</div></td>
 </tr>
 {{end}}
 </tbody>

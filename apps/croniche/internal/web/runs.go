@@ -148,3 +148,24 @@ func (s *server) runLog(w http.ResponseWriter, r *http.Request) {
 	h.Set("Content-Disposition", fmt.Sprintf(`attachment; filename="run-%d.log"`, id))
 	io.Copy(w, rd) // a failed copy is a client that went away
 }
+
+// stopRun stops a run in flight and returns to its page, which shows the
+// outcome; a run that already ended is shown as it is.
+func (s *server) stopRun(w http.ResponseWriter, r *http.Request) {
+	id, ok := formID(r, "id")
+	if !ok {
+		notFound(w)
+		return
+	}
+	if !parseForm(w, r) {
+		return
+	}
+	switch err := s.svc.StopRun(r.Context(), actor(r), id); {
+	case err == nil, errors.Is(err, service.ErrRunFinished):
+		http.Redirect(w, r, fmt.Sprintf("/runs/%d", id), http.StatusSeeOther)
+	case errors.Is(err, service.ErrNotFound):
+		notFound(w)
+	default:
+		fail(w, r, "stop run", err)
+	}
+}

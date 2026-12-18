@@ -33,7 +33,8 @@ func shown(ctx context.Context, tool string, err error) error {
 	case err == nil, errors.As(err, &te), errors.As(err, &ve),
 		errors.Is(err, service.ErrNotFound), errors.Is(err, service.ErrJobRunning),
 		errors.Is(err, service.ErrShuttingDown), errors.Is(err, service.ErrLogGone),
-		errors.Is(err, service.ErrChangeStale), errors.Is(err, service.ErrChangeClosed):
+		errors.Is(err, service.ErrChangeStale), errors.Is(err, service.ErrChangeClosed),
+		errors.Is(err, service.ErrRunFinished):
 		return err
 	}
 	if ctx.Err() == nil {
@@ -159,6 +160,15 @@ type runNowOut struct {
 	RunID int64 `json:"run_id"`
 }
 
+type stopRunIn struct {
+	RunID int64 `json:"run_id"`
+}
+
+type stopRunOut struct {
+	RunID  int64  `json:"run_id"`
+	Status string `json:"status"`
+}
+
 // addTools registers the tools a token of scope may use.
 func addTools(srv *mcp.Server, scope string, d *deps) {
 	add(srv, scope, "read", "list_jobs", "List jobs by name with their last run and next scheduled run.", d.listJobs)
@@ -169,6 +179,7 @@ func addTools(srv *mcp.Server, scope string, d *deps) {
 	add(srv, scope, "operate", "enable_job", "Enable a job so it runs on schedule.", d.setEnabled(true))
 	add(srv, scope, "operate", "disable_job", "Disable a job so it no longer runs on schedule.", d.setEnabled(false))
 	add(srv, scope, "operate", "run_job_now", "Start a run of a job now, even when it is disabled.", d.runNow)
+	add(srv, scope, "operate", "stop_run", "Stop a running run: its process is killed and the run ends interrupted. It is not retried.", d.stopRun)
 	add(srv, scope, "write", "create_job", "Propose a new job. It is created only after a user approves it in the Croniche UI.", d.createJob)
 	add(srv, scope, "write", "update_job", "Propose changes to a job; fields left out keep their current value. Applied only after a user approves it.", d.updateJob)
 	add(srv, scope, "write", "delete_job", "Propose deleting a job. Applied only after a user approves it.", d.deleteJob)
@@ -290,6 +301,13 @@ func (d *deps) runNow(ctx context.Context, a service.Actor, in idIn) (runNowOut,
 	}
 	id, err := d.svc.RunNow(ctx, a, in.ID)
 	return runNowOut{RunID: id}, err
+}
+
+func (d *deps) stopRun(ctx context.Context, a service.Actor, in stopRunIn) (stopRunOut, error) {
+	if err := d.svc.StopRun(ctx, a, in.RunID); err != nil {
+		return stopRunOut{}, err
+	}
+	return stopRunOut{RunID: in.RunID, Status: "interrupted"}, nil
 }
 
 type createJobIn struct {

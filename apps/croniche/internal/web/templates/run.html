@@ -7,6 +7,7 @@
 <div class="mt-2 flex items-center gap-3">
 <h1 class="text-3xl font-bold tracking-tight">Run {{.Run.ID}}</h1>
 {{template "status-badge" .Run.Status}}
+{{if eq .Run.Status "running"}}<div class="ml-auto">{{template "stop-run" .Run}}</div>{{end}}
 </div>
 
 <section class="mt-6 rounded-xl border bg-card py-6 text-card-foreground shadow-sm" aria-labelledby="run-h">

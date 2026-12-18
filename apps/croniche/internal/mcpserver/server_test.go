@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -233,7 +234,7 @@ func toolNames(t *testing.T, cs *mcp.ClientSession) []string {
 func TestMCPToolsByScope(t *testing.T) {
 	e := newEnv(t, nil)
 	read := []string{"get_job", "get_run_log", "list_jobs", "list_runs", "list_variables"}
-	operate := []string{"disable_job", "enable_job", "get_job", "get_run_log", "list_jobs", "list_runs", "list_variables", "run_job_now"}
+	operate := []string{"disable_job", "enable_job", "get_job", "get_run_log", "list_jobs", "list_runs", "list_variables", "run_job_now", "stop_run"}
 	write := slices.Sorted(slices.Values(append(slices.Clone(operate), "create_job", "update_job", "delete_job", "get_change")))
 	for scope, want := range map[string][]string{"read": read, "operate": operate, "write": write} {
 		_, sec := e.token(scope)
@@ -520,5 +521,60 @@ func TestMCPCrossOrigin(t *testing.T) {
 	resp, _ := e.post(sec, listTools, func(r *http.Request) { r.Header.Set("Sec-Fetch-Site", "cross-site") })
 	if resp.StatusCode != 403 {
 		t.Fatalf("cross-site: %d", resp.StatusCode)
+	}
+}
+
+// untilCancelled runs until its context ends, as a job the runner kills does.
+type untilCancelled struct{}
+
+func (untilCancelled) Run(ctx context.Context, _ runner.Request, _ io.Writer) (runner.Result, error) {
+	<-ctx.Done()
+	return runner.Result{}, ctx.Err()
+}
+
+func TestMCPStopRun(t *testing.T) {
+	e := newEnv(t, untilCancelled{})
+	j := e.job("slow", nil)
+	id, err := e.svc.RunNow(t.Context(), user1, j.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, readSec := e.token("read")
+	if slices.Contains(toolNames(t, e.connect(readSec)), "stop_run") {
+		t.Error("read token sees stop_run")
+	}
+	resp, body := e.post(readSec, fmt.Sprintf(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"stop_run","arguments":{"run_id":%d}}}`, id))
+	if resp.StatusCode != 200 || !(strings.Contains(body, `"error"`) || strings.Contains(body, `"isError":true`)) {
+		t.Fatalf("read call: %d %s", resp.StatusCode, body)
+	}
+	if r, _ := e.svc.GetRun(t.Context(), id); r.Status != "running" {
+		t.Fatalf("read token stopped the run: %+v", r)
+	}
+
+	tok, sec := e.token("operate")
+	cs := e.connect(sec)
+	var out struct {
+		RunID  int64  `json:"run_id"`
+		Status string `json:"status"`
+	}
+	call(t, cs, "stop_run", map[string]any{"run_id": id}, &out)
+	if out.RunID != id || out.Status != "interrupted" {
+		t.Fatalf("out = %+v", out)
+	}
+	if r, _ := e.svc.GetRun(t.Context(), id); r.Status != "interrupted" || r.Reason != "stopped by token" {
+		t.Fatalf("run = %+v", r)
+	}
+	audit, err := e.svc.ListAudit(t.Context(), service.AuditFilter{ActorType: "token"}, 10, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(audit) != 1 || audit[0].Action != "run.stop" || audit[0].ActorID != tok.ID {
+		t.Fatalf("audit = %+v", audit)
+	}
+	if res := call(t, cs, "stop_run", map[string]any{"run_id": id}, nil); errText(res) != "run already finished" {
+		t.Errorf("stop again: %+v", res)
+	}
+	if res := call(t, cs, "stop_run", map[string]any{"run_id": 99}, nil); errText(res) != "not found" {
+		t.Errorf("stop 99: %+v", res)
 	}
 }

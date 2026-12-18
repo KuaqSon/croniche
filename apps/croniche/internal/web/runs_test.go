@@ -192,3 +192,48 @@ func TestRunExitCodeZeroShown(t *testing.T) {
 		t.Fatalf("%s", body)
 	}
 }
+
+// untilCancelled runs until its context ends, as a job the runner kills does.
+type untilCancelled struct{}
+
+func (untilCancelled) Run(ctx context.Context, _ runner.Request, _ io.Writer) (runner.Result, error) {
+	<-ctx.Done()
+	return runner.Result{}, ctx.Err()
+}
+
+func TestStopRunPage(t *testing.T) {
+	e := newEnvRunner(t, untilCancelled{})
+	c := withCookie(e.login())
+	j := e.newJob("slow")
+	id, err := e.svc.RunNow(t.Context(), user1, j.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop := fmt.Sprintf(`action="/runs/%d/stop"`, id)
+	for _, p := range []string{fmt.Sprintf("/runs/%d", id), fmt.Sprintf("/jobs/%d", j.ID)} {
+		if body := e.do("GET", p, nil, c).Body.String(); !strings.Contains(body, stop) || !strings.Contains(body, "data-confirm=\"Stop run") {
+			t.Errorf("%s lacks the Stop button", p)
+		}
+	}
+	if w := e.do("GET", fmt.Sprintf("/runs/%d/stop", id), nil, c); w.Code != 405 {
+		t.Errorf("GET stop = %d", w.Code)
+	}
+	w := e.do("POST", fmt.Sprintf("/runs/%d/stop", id), nil, c)
+	if w.Code != 303 || location(w) != fmt.Sprintf("/runs/%d", id) {
+		t.Fatalf("POST stop = %d %q", w.Code, location(w))
+	}
+	if r, _ := e.svc.GetRun(t.Context(), id); r.Status != "interrupted" || r.Reason != "stopped by user" {
+		t.Fatalf("run = %+v", r)
+	}
+	for _, p := range []string{fmt.Sprintf("/runs/%d", id), fmt.Sprintf("/jobs/%d", j.ID)} {
+		if body := e.do("GET", p, nil, c).Body.String(); strings.Contains(body, stop) {
+			t.Errorf("%s shows Stop for a finished run", p)
+		}
+	}
+	if w := e.do("POST", fmt.Sprintf("/runs/%d/stop", id), nil, c); w.Code != 303 || location(w) != fmt.Sprintf("/runs/%d", id) {
+		t.Errorf("stop finished run = %d %q", w.Code, location(w))
+	}
+	if w := e.do("POST", "/runs/99/stop", nil, c); w.Code != 404 {
+		t.Errorf("stop missing run = %d", w.Code)
+	}
+}

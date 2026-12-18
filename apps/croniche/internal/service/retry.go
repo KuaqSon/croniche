@@ -60,8 +60,8 @@ func (s *Service) cancelRetries(ids ...int64) {
 
 // finish releases the job after an attempt and schedules the next one when
 // the attempt failed or timed out and the job allows more. The last attempt
-// that does not succeed is alerted, unless the app is shutting down. The
-// caller still holds its wg count, which alert needs.
+// that does not succeed is alerted, unless the app is shutting down or the run
+// was stopped on purpose. The caller still holds its wg count, which alert needs.
 func (s *Service) finish(jobID int64, l launch, status string, shutdown bool) {
 	s.runMu.Lock()
 	e := s.busy[jobID]
@@ -75,7 +75,7 @@ func (s *Service) finish(jobID int64, l launch, status string, shutdown bool) {
 		s.retries[jobID] = p
 	}
 	s.runMu.Unlock()
-	if !retry && status != "success" && !shutdown {
+	if !retry && status != "success" && !shutdown && !l.stop.stopped {
 		s.alert(l.runID)
 	}
 }

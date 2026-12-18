@@ -879,3 +879,142 @@ func TestLatestRuns(t *testing.T) {
 		t.Fatalf("empty: %+v, %v", got, err)
 	}
 }
+
+// blockUntilCancelled is a runner that signals started and runs until its context ends.
+func blockUntilCancelled(started chan struct{}) func(context.Context, runner.Request, io.Writer) (runner.Result, error) {
+	return func(ctx context.Context, _ runner.Request, _ io.Writer) (runner.Result, error) {
+		started <- struct{}{}
+		<-ctx.Done()
+		return runner.Result{}, ctx.Err()
+	}
+}
+
+func TestStopRun(t *testing.T) {
+	s := newTestService(t)
+	j := mustJob(t, s, "j")
+	started := make(chan struct{}, 1)
+	withRunner(s, blockUntilCancelled(started))
+	id, err := s.RunNow(ctx, actor, j.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	if err := s.StopRun(ctx, actor, id); err != nil {
+		t.Fatal(err)
+	}
+	// recorded by the time StopRun returns
+	if r, _ := s.GetRun(ctx, id); r.Status != "interrupted" || r.Reason != "stopped by user" || r.FinishedAt == nil {
+		t.Fatalf("run = %+v", r)
+	}
+	settle(s)
+	if a := allAudit(t, s); !strings.Contains(a, fmt.Sprintf("run.stop|job:%d||{\"run_id\":%d}", j.ID, id)) {
+		t.Fatalf("audit = %s", a)
+	}
+	withRunner(s, nil)
+	next, err := s.RunNow(ctx, actor, j.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settle(s)
+	if r, _ := s.GetRun(ctx, next); r.Status != "success" {
+		t.Fatalf("next run = %+v", r)
+	}
+	if err := s.StopRun(ctx, actor, 99); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("StopRun(99) = %v", err)
+	}
+}
+
+func TestStopRunFinished(t *testing.T) {
+	s := newTestService(t)
+	j := mustJob(t, s, "j")
+	withRunner(s, nil)
+	id, _ := s.RunNow(ctx, actor, j.ID)
+	settle(s)
+	if err := s.StopRun(ctx, actor, id); !errors.Is(err, ErrRunFinished) {
+		t.Fatalf("err = %v", err)
+	}
+	if r, _ := s.GetRun(ctx, id); r.Status != "success" || r.Reason != "" {
+		t.Fatalf("run = %+v", r)
+	}
+	if strings.Contains(allAudit(t, s), "run.stop") {
+		t.Fatal("finished run audited as stopped")
+	}
+
+	// a failed run waiting for its retry is finished too; the retry stays
+	r2 := retryJob(t, s, "r", 1)
+	fr := withFakeRetries(s)
+	withRunner(s, exitWith(1))
+	id2, _ := s.RunNow(ctx, actor, r2.ID)
+	settle(s)
+	if err := s.StopRun(ctx, actor, id2); !errors.Is(err, ErrRunFinished) {
+		t.Fatalf("pending retry: err = %v", err)
+	}
+	s.runMu.Lock()
+	pending := s.retries[r2.ID] != nil
+	s.runMu.Unlock()
+	if !pending || fr.count() != 1 {
+		t.Fatal("StopRun dropped the pending retry")
+	}
+}
+
+func TestStopRunRace(t *testing.T) {
+	n := 0
+	for i := range 20 {
+		s := newTestService(t)
+		j := mustJob(t, s, "j")
+		started, release := make(chan struct{}, 1), make(chan struct{})
+		withRunner(s, func(ctx context.Context, _ runner.Request, _ io.Writer) (runner.Result, error) {
+			started <- struct{}{}
+			select {
+			case <-release:
+				return runner.Result{}, nil
+			case <-ctx.Done():
+				return runner.Result{}, ctx.Err()
+			}
+		})
+		id, err := s.RunNow(ctx, actor, j.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		<-started
+		errc := make(chan error, 1)
+		go func() { errc <- s.StopRun(ctx, actor, id) }()
+		// vary which side wins: the job ending on its own or the stop
+		time.Sleep(time.Duration(i%5) * 100 * time.Microsecond)
+		close(release)
+		stopErr := <-errc
+		settle(s)
+		r, _ := s.GetRun(ctx, id)
+		stopped := strings.Contains(allAudit(t, s), "run.stop")
+		switch {
+		case stopErr == nil && r.Status == "interrupted" && r.Reason == "stopped by user" && stopped:
+			n++
+		case errors.Is(stopErr, ErrRunFinished) && r.Status == "success" && !stopped:
+		default:
+			t.Fatalf("round %d: StopRun=%v run=%+v audited=%v", i, stopErr, r, stopped)
+		}
+	}
+	t.Logf("stopped %d of 20 rounds", n)
+}
+
+func TestStopNoRetry(t *testing.T) {
+	s := newTestService(t)
+	f := newFakeTelegram(t, s)
+	configureTelegram(t, s)
+	j := retryJob(t, s, "j", 3)
+	fr := withFakeRetries(s)
+	started := make(chan struct{}, 1)
+	withRunner(s, blockUntilCancelled(started))
+	id, _ := s.RunNow(ctx, actor, j.ID)
+	<-started
+	if err := s.StopRun(ctx, Actor{Type: "token", ID: 7}, id); err != nil {
+		t.Fatal(err)
+	}
+	settle(s)
+	if r := runsOf(t, s, j.ID); len(r) != 1 || r[0].Reason != "stopped by token" || fr.count() != 0 {
+		t.Fatalf("runs=%+v retries=%d", r, fr.count())
+	}
+	if c := f.all(); len(c) != 0 { // the stop was deliberate, so it is not alerted
+		t.Fatalf("alerts = %+v", c)
+	}
+}

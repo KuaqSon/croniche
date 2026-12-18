@@ -50,7 +50,27 @@ type busyEntry struct {
 	noRetry  bool // the job changed during the run, so a failure is not retried
 	hasAt    bool
 	at       int64
+	stop     *runStop // set once the run's row exists and it is about to execute
 }
+
+// runStop lets StopRun cancel one launch. Only the launch records the run's
+// result, so a stop and a run that ends on its own never both write it.
+type runStop struct {
+	runID     int64
+	ctx       context.Context // the launch's context; cancelled with a stopCause
+	cancel    context.CancelCauseFunc
+	requested bool          // a StopRun has asked; guarded by runMu
+	stopped   bool          // the stop decided the result; written before done is closed
+	done      chan struct{} // closed once the result is recorded
+}
+
+// stopCause is the reason recorded for a stopped run.
+type stopCause string
+
+func (c stopCause) Error() string { return string(c) }
+
+// stopWait bounds how long StopRun waits for the stopped run to be recorded.
+const stopWait = 5 * time.Second
 
 // claim reserves the job for a run. For claimed and busy it also counts the
 // caller in wg, which the caller must Done. Add happens under runMu while not
@@ -169,6 +189,8 @@ type launch struct {
 	req     runner.Request
 	secrets []string
 
+	stop *runStop
+
 	trigger              string
 	at                   *time.Time
 	attempt              int
@@ -253,6 +275,16 @@ func (s *Service) begin(ctx context.Context, id int64, trigger string, at *time.
 	if err != nil {
 		return launch{}, false, err // the commit may have failed after l was filled in
 	}
+	if ok {
+		st := &runStop{runID: l.runID, done: make(chan struct{})}
+		st.ctx, st.cancel = context.WithCancelCause(s.runCtx)
+		s.runMu.Lock()
+		e := s.busy[id]
+		e.stop = st
+		s.busy[id] = e
+		s.runMu.Unlock()
+		l.stop = st
+	}
 	return l, ok, nil
 }
 
@@ -326,8 +358,9 @@ func (s *Service) execute(jobID int64, l launch) (status string, shutdown bool) 
 	rel := logRel(jobID, l.runID)
 	lw := runlog.New(filepath.Join(s.dir, rel), runlog.MaxBytes)
 	m := secret.NewMasker(lw, l.secrets)
+	defer l.stop.cancel(nil)
 	// The runner enforces the timeout; this deadline only catches one that never answers.
-	ctx, cancel := context.WithTimeoutCause(s.runCtx,
+	ctx, cancel := context.WithTimeoutCause(l.stop.ctx,
 		time.Duration(l.req.TimeoutSec)*time.Second+s.runnerMargin, errNotResponding)
 	defer cancel()
 	res, err := s.runner.Run(ctx, l.req, m)
@@ -336,6 +369,7 @@ func (s *Service) execute(jobID int64, l launch) (status string, shutdown bool) 
 
 	var reason string
 	var exit *int
+	var stop stopCause
 	switch {
 	case err == nil:
 		exit = &res.ExitCode
@@ -353,6 +387,8 @@ func (s *Service) execute(jobID int64, l launch) (status string, shutdown bool) 
 		status, reason = "failed", "runner unavailable"
 	case errors.Is(err, runner.ErrLost):
 		status, reason = "interrupted", "runner connection lost"
+	case errors.As(context.Cause(ctx), &stop): // a real result above wins over a late stop
+		status, reason = "interrupted", string(stop)
 	case context.Cause(ctx) == errNotResponding:
 		status, reason = "failed", errNotResponding.Error()
 	case s.runCtx.Err() != nil:
@@ -373,6 +409,8 @@ func (s *Service) execute(jobID int64, l launch) (status string, shutdown bool) 
 	}
 	s.recordResult(l.runID, status, `UPDATE runs SET status=?,reason=?,exit_code=?,finished_at=max(?,started_at),log_path=?,log_bytes=? WHERE id=?`,
 		status, reason, exit, ms(s.now()), path, lw.Size(), l.runID)
+	l.stop.stopped = stop != ""
+	close(l.stop.done)
 	// Off the caller's path so the job is released at once; the caller's wg count
 	// is still held, so Add cannot race with Shutdown's Wait.
 	s.wg.Add(1)
@@ -404,6 +442,37 @@ func (s *Service) recordResult(runID int64, status, update string, args ...any) 
 		case <-s.runCtx.Done():
 		}
 	}
+}
+
+// StopRun cancels a run in flight, which then ends interrupted with the reason
+// "stopped by <actor type>", and waits up to stopWait for it to be recorded.
+// The run's own goroutine records it, so a run that ends on its own first keeps
+// its result and StopRun returns ErrRunFinished, as for any run not in flight,
+// including a failed one waiting for its retry.
+func (s *Service) StopRun(ctx context.Context, a Actor, runID int64) error {
+	r, err := s.GetRun(ctx, runID)
+	if err != nil {
+		return err
+	}
+	s.runMu.Lock()
+	st := s.busy[r.JobID].stop
+	if st == nil || st.runID != runID || st.requested {
+		s.runMu.Unlock()
+		return ErrRunFinished
+	}
+	st.requested = true
+	st.cancel(stopCause("stopped by " + a.Type))
+	s.runMu.Unlock()
+	select {
+	case <-st.done:
+		if !st.stopped {
+			return ErrRunFinished
+		}
+	case <-time.After(stopWait): // the stop is requested; the result is recorded later
+	}
+	return s.inTx(context.WithoutCancel(ctx), func(tx *sql.Tx) error {
+		return s.audit(tx, a, "run.stop", jobTarget(r.JobID), nil, map[string]any{"run_id": runID})
+	})
 }
 
 // Shutdown stops new runs, drops pending retries, cancels the runs in flight

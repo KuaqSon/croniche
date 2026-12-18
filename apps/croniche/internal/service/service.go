@@ -88,6 +88,7 @@ var (
 	ErrJobRunning    = errors.New("job is running")
 	ErrLogGone       = errors.New("run log is no longer available")
 	ErrShuttingDown  = errors.New("app is shutting down")
+	ErrRunFinished   = errors.New("run already finished")
 )
 
 // ms converts a time to unix milliseconds UTC.

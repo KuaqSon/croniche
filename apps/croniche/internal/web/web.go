@@ -115,6 +115,7 @@ func New(svc *service.Service, now func() time.Time) http.Handler {
 	mux.HandleFunc("GET /jobs/{id}", s.jobDetail)
 	mux.HandleFunc("GET /runs/{id}", s.runDetail)
 	mux.HandleFunc("GET /runs/{id}/log", s.runLog)
+	mux.HandleFunc("POST /runs/{id}/stop", s.stopRun)
 	mux.HandleFunc("POST /jobs", s.createJob)
 	mux.HandleFunc("POST /jobs/bulk", s.bulk)
 	mux.HandleFunc("GET /jobs/{id}/edit", s.editJob)
