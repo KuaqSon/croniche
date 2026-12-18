@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/KuaqSon/croniche/apps/croniche/internal/runner"
 )
@@ -35,7 +36,7 @@ func TestProposeDoesNotTouchJob(t *testing.T) {
 	j := mustJob(t, s, "j")
 	in := j.JobInput
 	in.Command = "echo changed"
-	c, err := s.ProposeUpdate(ctx, agent, j.ID, in)
+	c, err := s.ProposeUpdate(ctx, agent, j.ID, j.UpdatedAt, in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,6 +66,26 @@ func TestProposeDoesNotTouchJob(t *testing.T) {
 	}
 }
 
+func TestProposeUpdateRejectsStaleBase(t *testing.T) {
+	s := newTestService(t)
+	agent := agentActor(t, s)
+	j := mustJob(t, s, "j")
+	// the job is edited after the agent read it and before the proposal lands
+	edit := j.JobInput
+	edit.Command = "echo human"
+	if _, err := s.UpdateJob(ctx, actor, j.ID, edit); err != nil {
+		t.Fatal(err)
+	}
+	in := j.JobInput
+	in.Command = "echo agent"
+	if _, err := s.ProposeUpdate(ctx, agent, j.ID, j.UpdatedAt, in); !errors.Is(err, ErrChangeStale) {
+		t.Fatalf("err = %v, want ErrChangeStale", err)
+	}
+	if n := changeRows(t, s); n != 0 {
+		t.Fatalf("rows = %d", n)
+	}
+}
+
 func TestProposeValidates(t *testing.T) {
 	s := newTestService(t)
 	agent := agentActor(t, s)
@@ -87,8 +108,24 @@ func TestProposeValidates(t *testing.T) {
 			_, err := s.ProposeCreate(ctx, agent, goodJob("taken"))
 			return err
 		}},
+		{"bidi command", "command", func() error {
+			_, err := s.ProposeCreate(ctx, agent, bad(func(i *JobInput) { i.Command = "echo \u202eevil" }))
+			return err
+		}},
+		{"bidi name", "name", func() error {
+			_, err := s.ProposeCreate(ctx, agent, bad(func(i *JobInput) { i.Name = "a\u2066b" }))
+			return err
+		}},
+		{"bidi workdir", "workdir", func() error {
+			_, err := s.ProposeCreate(ctx, agent, bad(func(i *JobInput) { i.Workdir = "/tmp/\u200f" }))
+			return err
+		}},
+		{"bidi env value", "env", func() error {
+			_, err := s.ProposeCreate(ctx, agent, bad(func(i *JobInput) { i.Env = map[string]string{"A": "x\u061c"} }))
+			return err
+		}},
 		{"name update", "name", func() error {
-			_, err := s.ProposeUpdate(ctx, agent, j.ID, goodJob("taken"))
+			_, err := s.ProposeUpdate(ctx, agent, j.ID, j.UpdatedAt, goodJob("taken"))
 			return err
 		}},
 	}
@@ -98,7 +135,7 @@ func TestProposeValidates(t *testing.T) {
 			t.Errorf("%s: got %v", c.name, err)
 		}
 	}
-	if _, err := s.ProposeUpdate(ctx, agent, 999, goodJob("x")); !errors.Is(err, ErrNotFound) {
+	if _, err := s.ProposeUpdate(ctx, agent, 999, time.Time{}, goodJob("x")); !errors.Is(err, ErrNotFound) {
 		t.Errorf("missing job: %v", err)
 	}
 	if _, err := s.ProposeDelete(ctx, agent, 999); !errors.Is(err, ErrNotFound) {
@@ -130,7 +167,7 @@ func TestApproveCreateUpdateDelete(t *testing.T) {
 
 	in := j.JobInput
 	in.Schedule = "0 * * * *"
-	c, _ = s.ProposeUpdate(ctx, agent, j.ID, in)
+	c, _ = s.ProposeUpdate(ctx, agent, j.ID, j.UpdatedAt, in)
 	if c, err = s.ApproveChange(ctx, actor, c.ID); err != nil || c.Status != "approved" {
 		t.Fatalf("approve update: %+v, %v", c, err)
 	}
@@ -172,7 +209,7 @@ func TestApproveStale(t *testing.T) {
 	// edited after the proposal
 	in := j.JobInput
 	in.Command = "echo agent"
-	c, _ := s.ProposeUpdate(ctx, agent, j.ID, in)
+	c, _ := s.ProposeUpdate(ctx, agent, j.ID, j.UpdatedAt, in)
 	edit := j.JobInput
 	edit.Command = "echo human"
 	if _, err := s.UpdateJob(ctx, actor, j.ID, edit); err != nil {
@@ -191,7 +228,8 @@ func TestApproveStale(t *testing.T) {
 
 	// deleted after the proposal
 	c, _ = s.ProposeDelete(ctx, agent, j.ID)
-	c2, _ := s.ProposeUpdate(ctx, agent, j.ID, edit)
+	cur, _ := s.GetJob(ctx, j.ID)
+	c2, _ := s.ProposeUpdate(ctx, agent, j.ID, cur.UpdatedAt, edit)
 	if err := s.DeleteJob(ctx, actor, j.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -244,8 +282,8 @@ func TestApproveTwoChangesSameJob(t *testing.T) {
 	j := mustJob(t, s, "j")
 	a, b := j.JobInput, j.JobInput
 	a.Command, b.Command = "echo a", "echo b"
-	ca, _ := s.ProposeUpdate(ctx, agent, j.ID, a)
-	cb, _ := s.ProposeUpdate(ctx, agent, j.ID, b)
+	ca, _ := s.ProposeUpdate(ctx, agent, j.ID, j.UpdatedAt, a)
+	cb, _ := s.ProposeUpdate(ctx, agent, j.ID, j.UpdatedAt, b)
 	if _, err := s.ApproveChange(ctx, actor, ca.ID); err != nil {
 		t.Fatal(err)
 	}

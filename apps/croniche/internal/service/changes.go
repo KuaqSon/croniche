@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
+	"unicode"
 )
 
 // Change is a job change proposed by an API token, applied only once a user approves it.
@@ -69,26 +71,50 @@ func loadChange(tx *sql.Tx, id int64) (Change, error) {
 }
 
 func (s *Service) ProposeCreate(ctx context.Context, a Actor, in JobInput) (Change, error) {
-	return s.propose(ctx, a, "create", nil, &in)
+	return s.propose(ctx, a, "create", nil, time.Time{}, &in)
 }
 
 // ProposeUpdate proposes in as the whole new job, not a patch.
-func (s *Service) ProposeUpdate(ctx context.Context, a Actor, jobID int64, in JobInput) (Change, error) {
-	return s.propose(ctx, a, "update", &jobID, &in)
+func (s *Service) ProposeUpdate(ctx context.Context, a Actor, jobID int64, base time.Time, in JobInput) (Change, error) {
+	return s.propose(ctx, a, "update", &jobID, base, &in)
 }
 
 func (s *Service) ProposeDelete(ctx context.Context, a Actor, jobID int64) (Change, error) {
-	return s.propose(ctx, a, "delete", &jobID, nil)
+	return s.propose(ctx, a, "delete", &jobID, time.Time{}, nil)
 }
 
+// noBidi rejects bidirectional control characters, which can reorder how a
+// command looks to the reviewer.
+func noBidi(in *JobInput) error {
+	has := func(s string) bool {
+		return strings.IndexFunc(s, func(r rune) bool { return unicode.Is(unicode.Bidi_Control, r) }) >= 0
+	}
+	for _, f := range [][2]string{{"name", in.Name}, {"command", in.Command}, {"workdir", in.Workdir}, {"schedule", in.Schedule}, {"timezone", in.Timezone}} {
+		if has(f[1]) {
+			return invalid(f[0], bidiMsg)
+		}
+	}
+	for k, v := range in.Env {
+		if has(k) || has(v) {
+			return invalid("env", bidiMsg)
+		}
+	}
+	return nil
+}
+
+const bidiMsg = "must not contain bidirectional control characters"
+
 // propose validates like CreateJob and UpdateJob and records the change; the job is not touched.
-func (s *Service) propose(ctx context.Context, a Actor, action string, jobID *int64, in *JobInput) (Change, error) {
+func (s *Service) propose(ctx context.Context, a Actor, action string, jobID *int64, base time.Time, in *JobInput) (Change, error) {
 	if a.Type != "token" {
 		return Change{}, errors.New("only an API token can propose a job change")
 	}
 	payload := []byte("{}")
 	if in != nil {
 		if err := normalizeJob(in); err != nil {
+			return Change{}, err
+		}
+		if err := noBidi(in); err != nil {
 			return Change{}, err
 		}
 		var err error
@@ -99,15 +125,19 @@ func (s *Service) propose(ctx context.Context, a Actor, action string, jobID *in
 	c := Change{Action: action, JobID: jobID, TokenID: a.ID, Status: "pending", CreatedAt: fromMS(ms(s.now()))}
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
 		var old Job
-		var base *int64
+		var baseMS *int64
 		if jobID != nil {
 			var err error
 			if old, err = loadJob(tx, *jobID); err != nil {
 				return err
 			}
+			// the proposal was built from a read that a later edit has overtaken
+			if action == "update" && ms(old.UpdatedAt) != ms(base) {
+				return ErrChangeStale
+			}
 			c.BaseUpdatedAt = &old.UpdatedAt
 			b := ms(old.UpdatedAt)
-			base = &b
+			baseMS = &b
 		}
 		if in != nil {
 			if taken, err := jobNameTaken(tx, in.Name, old.ID); err != nil {
@@ -121,7 +151,7 @@ func (s *Service) propose(ctx context.Context, a Actor, action string, jobID *in
 			c.Proposed = *in
 		}
 		res, err := tx.Exec(`INSERT INTO pending_changes(job_id,action,payload,base_updated_at,proposed_by_token,status,created_at)
-			VALUES(?,?,?,?,?,'pending',?)`, jobID, action, string(payload), base, a.ID, ms(c.CreatedAt))
+			VALUES(?,?,?,?,?,'pending',?)`, jobID, action, string(payload), baseMS, a.ID, ms(c.CreatedAt))
 		if err != nil {
 			return err
 		}

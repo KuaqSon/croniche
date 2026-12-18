@@ -117,8 +117,13 @@ func (s *server) runDetail(w http.ResponseWriter, r *http.Request) {
 		fail(w, r, "read run log", err)
 		return
 	}
+	n, err := s.svc.CountPendingChanges(r.Context())
+	if err != nil {
+		fail(w, r, "count changes", err)
+		return
+	}
 	render(w, r, http.StatusOK, "run.html", page{Title: "Run " + strconv.FormatInt(id, 10), Nav: "jobs",
-		User: userFrom(r.Context()), Data: d, Refresh: run.Status == "running"})
+		User: userFrom(r.Context()), Data: d, Refresh: run.Status == "running", PendingCount: n})
 }
 
 func (s *server) runLog(w http.ResponseWriter, r *http.Request) {

@@ -398,7 +398,7 @@ func (d *deps) updateJob(ctx context.Context, a service.Actor, in updateJobIn) (
 			return proposedOut{}, err
 		}
 	}
-	return proposed(d.svc.ProposeUpdate(ctx, a, in.ID, job))
+	return proposed(d.svc.ProposeUpdate(ctx, a, in.ID, cur.UpdatedAt, job))
 }
 
 func (d *deps) deleteJob(ctx context.Context, a service.Actor, in idIn) (proposedOut, error) {

@@ -36,6 +36,7 @@ type changeData struct {
 	Proposer         string
 	JobName          string
 	JobGone          bool // an update or delete whose job no longer exists
+	JobEdited        bool // the job was edited after the proposal
 	ShowCur, ShowNew bool
 	ShowSame         bool // label unchanged fields; meaningless when the job is gone
 	Rows             []diffRow
@@ -161,6 +162,7 @@ func (s *server) change(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case err == nil:
 			cur, d.JobName = j.JobInput, j.Name
+			d.JobEdited = c.BaseUpdatedAt != nil && c.Status == "pending" && j.UpdatedAt.UnixMilli() != c.BaseUpdatedAt.UnixMilli()
 		case errors.Is(err, service.ErrNotFound):
 			d.JobGone, d.ShowSame = true, false
 		default:

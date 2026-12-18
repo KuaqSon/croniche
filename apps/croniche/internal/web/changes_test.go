@@ -74,7 +74,7 @@ func TestChangeDiff(t *testing.T) {
 	up.Command = "run-new-thing"
 	up.Env = map[string]string{"A": "2", "NEW": "n", "SAME": "s"}
 	up.VariableIDs = []int64{vt.ID}
-	if _, err := e.svc.ProposeUpdate(t.Context(), a, j.ID, up); err != nil {
+	if _, err := e.svc.ProposeUpdate(t.Context(), a, j.ID, j.UpdatedAt, up); err != nil {
 		t.Fatal(err)
 	}
 	b := e.do("GET", "/changes/1", nil, c).Body.String()
@@ -133,7 +133,7 @@ func TestApproveRejectFlow(t *testing.T) {
 	j := e.newJob("other")
 	up := jobIn("other")
 	up.Command = "changed"
-	if _, err := e.svc.ProposeUpdate(t.Context(), a, j.ID, up); err != nil {
+	if _, err := e.svc.ProposeUpdate(t.Context(), a, j.ID, j.UpdatedAt, up); err != nil {
 		t.Fatal(err)
 	}
 	w := e.do("POST", "/changes/1/approve", nil, c)
@@ -190,7 +190,7 @@ func TestApproveStaleShown(t *testing.T) {
 	j := e.newJob("edited")
 	up := jobIn("edited")
 	up.Command = "agent-way"
-	if _, err := e.svc.ProposeUpdate(t.Context(), e.agent(), j.ID, up); err != nil {
+	if _, err := e.svc.ProposeUpdate(t.Context(), e.agent(), j.ID, j.UpdatedAt, up); err != nil {
 		t.Fatal(err)
 	}
 	e.clk.Add(time.Second)
@@ -273,7 +273,7 @@ func TestChangeFieldMarks(t *testing.T) {
 	j := e.newJob("marks")
 	up := jobIn("marks")
 	up.Enabled, up.TimeoutSec = false, 120
-	if _, err := e.svc.ProposeUpdate(t.Context(), e.agent(), j.ID, up); err != nil {
+	if _, err := e.svc.ProposeUpdate(t.Context(), e.agent(), j.ID, j.UpdatedAt, up); err != nil {
 		t.Fatal(err)
 	}
 	b := e.do("GET", "/changes/1", nil, c).Body.String()
@@ -307,7 +307,7 @@ func TestChangeDeletedJobAndVariable(t *testing.T) {
 	up := jobIn("gone")
 	up.Command = "proposed-cmd"
 	up.VariableIDs = []int64{v.ID}
-	if _, err := e.svc.ProposeUpdate(t.Context(), e.agent(), j.ID, up); err != nil {
+	if _, err := e.svc.ProposeUpdate(t.Context(), e.agent(), j.ID, j.UpdatedAt, up); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.svc.DeleteJob(t.Context(), user1, j.ID); err != nil {
@@ -322,5 +322,32 @@ func TestChangeDeletedJobAndVariable(t *testing.T) {
 	}
 	if !strings.Contains(b, "#1 (deleted)") {
 		t.Fatalf("deleted variable not named: %s", b)
+	}
+}
+
+func TestChangeWarnsWhenJobEdited(t *testing.T) {
+	e := newEnv(t)
+	c := withCookie(e.login())
+	j, err := e.svc.CreateJob(t.Context(), user1, jobIn("backup"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	up := j.JobInput
+	up.Command = "run-new-thing"
+	if _, err := e.svc.ProposeUpdate(t.Context(), e.agent(), j.ID, j.UpdatedAt, up); err != nil {
+		t.Fatal(err)
+	}
+	const warn = "The job changed since this proposal; approving will mark it stale."
+	if b := e.do("GET", "/changes/1", nil, c).Body.String(); strings.Contains(b, warn) {
+		t.Error("warning shown for an unchanged job")
+	}
+	e.clk.Add(time.Minute)
+	edit := j.JobInput
+	edit.Command = "human-edit"
+	if _, err := e.svc.UpdateJob(t.Context(), user1, j.ID, edit); err != nil {
+		t.Fatal(err)
+	}
+	if b := e.do("GET", "/changes/1", nil, c).Body.String(); !strings.Contains(b, warn) {
+		t.Errorf("no warning after the job was edited:\n%s", b)
 	}
 }

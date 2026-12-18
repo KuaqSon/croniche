@@ -638,5 +638,15 @@ func TestE2EMCPAgentFlow(t *testing.T) {
 	if mcpCall(t, agent, "get_job", jobArg, &job); job.Command != "echo from-web-v2" {
 		t.Errorf("get_job after stale approve: %q", job.Command)
 	}
+
+	// revoking the token on the web cuts the agent off
+	m := regexp.MustCompile(`action="/tokens/(\d+)/revoke" data-confirm="Revoke token write agent\?`).FindStringSubmatch(getBody(t, addr, "/tokens", cookie))
+	if m == nil {
+		t.Fatal("no revoke form for the write agent token")
+	}
+	must(post(t, addr, "/tokens/"+m[1]+"/revoke", cookie, url.Values{}), 303, "revoke token")
+	if res, err := agent.CallTool(t.Context(), &mcp.CallToolParams{Name: "list_jobs"}); err == nil && !res.IsError {
+		t.Error("list_jobs with a revoked token succeeded")
+	}
 	srv.stop(syscall.SIGTERM, 15*time.Second)
 }

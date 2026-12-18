@@ -111,6 +111,17 @@ func TestRunDetail(t *testing.T) {
 	}
 }
 
+func TestRunDetailShowsPendingCount(t *testing.T) {
+	e, c, r := runOnce(t, "hello\n")
+	if _, err := e.svc.ProposeCreate(t.Context(), e.agent(), jobIn("proposed")); err != nil {
+		t.Fatal(err)
+	}
+	body := e.do("GET", fmt.Sprintf("/runs/%d", r.ID), nil, c).Body.String()
+	if !strings.Contains(body, "primary-foreground\">1</span>") {
+		t.Errorf("run page lacks the Approvals count badge:\n%s", body)
+	}
+}
+
 func TestRunLogTail(t *testing.T) {
 	const size = 300 << 10
 	line := strings.Repeat("x", 99) + "\n"

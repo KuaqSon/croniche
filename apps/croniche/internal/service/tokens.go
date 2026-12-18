@@ -146,7 +146,7 @@ func (s *Service) VerifyToken(ctx context.Context, secret string) (Token, error)
 	}
 	// the WHERE repeats the check for concurrent requests
 	if _, err := s.db.ExecContext(ctx, `UPDATE api_tokens SET last_used_at=? WHERE id=? AND (last_used_at IS NULL OR last_used_at<=?)`,
-		ms(now), t.ID, ms(cutoff)); err != nil {
+		ms(now), t.ID, ms(cutoff)); err != nil && ctx.Err() == nil {
 		slog.Error("record token use", "token", t.ID, "err", err)
 	}
 	return t, nil

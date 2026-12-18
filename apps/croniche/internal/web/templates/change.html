@@ -12,6 +12,7 @@
 <p class="mt-2 text-sm text-muted-foreground">Proposed by {{.Proposer}} {{ts .Change.CreatedAt}}{{if .JobName}} for {{if and .Change.JobID (not .JobGone)}}<a href="/jobs/{{.Change.JobID}}" class="underline-offset-4 hover:underline">{{.JobName}}</a>{{else}}{{.JobName}}{{end}}{{end}}.{{if .Change.ReviewedAt}} Reviewed {{tsp .Change.ReviewedAt}}.{{end}}</p>
 {{if .Change.Reason}}<p role="alert" class="mt-4 max-w-3xl rounded-md border border-destructive/50 px-3 py-2 text-sm text-destructive">{{.Change.Reason}}</p>{{end}}
 {{if .JobGone}}<p class="mt-4 max-w-3xl rounded-md border px-3 py-2 text-sm text-muted-foreground">The job was deleted, so there are no current values: job deleted.</p>{{end}}
+{{if .JobEdited}}<p role="alert" class="mt-4 max-w-3xl rounded-md border border-destructive/50 px-3 py-2 text-sm text-destructive">The job changed since this proposal; approving will mark it stale.</p>{{end}}
 {{if eq .Change.Action "delete"}}<p role="alert" class="mt-4 max-w-3xl rounded-md border border-destructive/50 px-3 py-2 text-sm text-destructive">Approving deletes this job, its run history and its logs.</p>{{end}}
 
 <div class="mt-6 relative overflow-x-auto rounded-md border">
