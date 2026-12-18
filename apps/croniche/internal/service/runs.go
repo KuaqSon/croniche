@@ -297,6 +297,7 @@ func (s *Service) execute(jobID int64, l launch) {
 
 	var status, reason string
 	var exit *int
+	shutdown := false
 	switch {
 	case err == nil:
 		exit = &res.ExitCode
@@ -317,7 +318,7 @@ func (s *Service) execute(jobID int64, l launch) {
 	case context.Cause(ctx) == errNotResponding:
 		status, reason = "failed", errNotResponding.Error()
 	case s.runCtx.Err() != nil:
-		status, reason = "interrupted", "app shutting down"
+		status, reason, shutdown = "interrupted", "app shutting down", true
 	default:
 		status, reason = "failed", err.Error()
 	}
@@ -336,7 +337,9 @@ func (s *Service) execute(jobID int64, l launch) {
 		status, reason, exit, ms(s.now()), path, lw.Size(), l.runID)
 	// Off the caller's path so the job is released at once; the caller's wg count
 	// is still held, so Add cannot race with Shutdown's Wait.
-	s.alert(l.runID)
+	if status != "success" && !shutdown { // a shutdown interruption is not worth an alert
+		s.alert(l.runID)
+	}
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()

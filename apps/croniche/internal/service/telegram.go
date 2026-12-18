@@ -176,15 +176,15 @@ func (s *Service) sendTelegram(ctx context.Context, chat, token, text string) er
 	return nil
 }
 
-// alert sends a message for a run that ended badly. The caller must hold a wg
-// count, so the Add below cannot race with Shutdown's Wait.
+// alert sends a message for a run that ended failed, timeout or interrupted; the
+// caller decides that. It must hold a wg count, so the Add below cannot race with Shutdown's Wait.
 func (s *Service) alert(runID int64) {
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
 		ctx, cancel := context.WithTimeout(s.runCtx, 10*time.Second)
 		defer cancel()
-		if err := s.sendAlert(ctx, runID); err != nil {
+		if err := s.sendAlert(ctx, runID); err != nil && s.runCtx.Err() == nil {
 			slog.Error("send telegram alert", "run", runID, "err", err)
 		}
 	}()
@@ -194,14 +194,6 @@ func (s *Service) sendAlert(ctx context.Context, runID int64) error {
 	r, err := s.GetRun(ctx, runID)
 	if err != nil {
 		return err
-	}
-	switch r.Status {
-	case "failed", "timeout", "interrupted":
-	default:
-		return nil
-	}
-	if r.Reason == "app shutting down" {
-		return nil
 	}
 	chat, token, ok, err := s.telegramConfig(ctx)
 	if err != nil || !ok {

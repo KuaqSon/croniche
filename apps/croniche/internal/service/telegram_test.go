@@ -170,7 +170,7 @@ func TestTelegramErrorHidesToken(t *testing.T) {
 	})
 	s.RunNow(ctx, actor, j.ID)
 	settle(s)
-	if logs.Len() == 0 {
+	if !strings.Contains(logs.String(), "send telegram alert") {
 		t.Fatal("alert failure not logged")
 	}
 	if strings.Contains(logs.String(), testToken) {
@@ -232,6 +232,10 @@ func TestAlertOnFailure(t *testing.T) {
 		}
 	})
 	t.Run("shutdown", func(t *testing.T) {
+		var logs bytes.Buffer
+		old := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+		t.Cleanup(func() { slog.SetDefault(old) })
 		s := newTestService(t)
 		f := newFakeTelegram(t, s)
 		configureTelegram(t, s)
@@ -247,6 +251,9 @@ func TestAlertOnFailure(t *testing.T) {
 		s.Shutdown()
 		if c := f.all(); len(c) != 0 {
 			t.Fatalf("calls = %+v", c)
+		}
+		if strings.Contains(logs.String(), "send telegram alert") {
+			t.Fatalf("log = %s", logs.String())
 		}
 	})
 	t.Run("failed before start", func(t *testing.T) {
