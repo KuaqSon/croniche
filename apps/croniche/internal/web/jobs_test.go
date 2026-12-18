@@ -347,7 +347,7 @@ func TestJobFormRetryFields(t *testing.T) {
 	if _, err := e.st.DB.Exec(`UPDATE runs SET attempt=2 WHERE id=?`, id); err != nil {
 		t.Fatal(err)
 	}
-	if body := e.do("GET", fmt.Sprintf("/runs/%d", id), nil, c).Body.String(); !strings.Contains(body, "Attempt 2 of 3") {
+	if body := e.do("GET", fmt.Sprintf("/runs/%d", id), nil, c).Body.String(); !strings.Contains(body, "Attempt 2 of 3") || !strings.Contains(body, "current retry setting") {
 		t.Errorf("run page lacks the attempt")
 	}
 }

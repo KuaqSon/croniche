@@ -196,11 +196,18 @@ func (s *Service) sendAlert(ctx context.Context, runID int64) error {
 		return err
 	}
 	r, err := s.GetRun(ctx, runID)
+	if errors.Is(err, ErrNotFound) {
+		return nil // the job was deleted, taking its runs with it
+	}
 	if err != nil {
 		return err
 	}
 	var name string
-	if err := s.db.QueryRowContext(ctx, `SELECT name FROM jobs WHERE id=?`, r.JobID).Scan(&name); err != nil {
+	err = s.db.QueryRowContext(ctx, `SELECT name FROM jobs WHERE id=?`, r.JobID).Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
 		return err
 	}
 	var b strings.Builder

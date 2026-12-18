@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -265,33 +266,36 @@ func TestNoRetryOnSkippedOrInterrupted(t *testing.T) {
 
 func TestRetryCancelledByScheduleEditDisableDelete(t *testing.T) {
 	at := time.Date(2026, 1, 2, 3, 5, 0, 0, time.UTC)
+	// alerts is how many Telegram messages the dropped failure gets: every drop
+	// reports it except a delete (the job is gone) and a shutdown.
 	cases := []struct {
 		name   string
+		alerts int
 		cancel func(t *testing.T, s *Service, j Job)
 	}{
-		{"schedule", func(t *testing.T, s *Service, j Job) {
+		{"schedule", 1, func(t *testing.T, s *Service, j Job) {
 			withRunner(s, exitWith(0))
 			s.Fire(j.ID, at.Add(5*time.Minute))
 			settle(s)
 		}},
-		{"edit", func(t *testing.T, s *Service, j Job) {
+		{"edit", 1, func(t *testing.T, s *Service, j Job) {
 			in := j.JobInput
 			in.Command = "echo edited"
 			if _, err := s.UpdateJob(ctx, actor, j.ID, in); err != nil {
 				t.Fatal(err)
 			}
 		}},
-		{"disable", func(t *testing.T, s *Service, j Job) {
+		{"disable", 1, func(t *testing.T, s *Service, j Job) {
 			if err := s.SetEnabled(ctx, actor, []int64{j.ID}, false); err != nil {
 				t.Fatal(err)
 			}
 		}},
-		{"delete", func(t *testing.T, s *Service, j Job) {
+		{"delete", 0, func(t *testing.T, s *Service, j Job) {
 			if err := s.DeleteJob(ctx, actor, j.ID); err != nil {
 				t.Fatal(err)
 			}
 		}},
-		{"approve update", func(t *testing.T, s *Service, j Job) {
+		{"approve update", 1, func(t *testing.T, s *Service, j Job) {
 			tok := agentActor(t, s)
 			in := j.JobInput
 			in.Command = "echo proposed"
@@ -303,18 +307,20 @@ func TestRetryCancelledByScheduleEditDisableDelete(t *testing.T) {
 				t.Fatal(err)
 			}
 		}},
-		{"shutdown", func(t *testing.T, s *Service, j Job) { s.Shutdown() }},
+		{"shutdown", 0, func(t *testing.T, s *Service, j Job) { s.Shutdown() }},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			s := newTestService(t)
+			tg := newFakeTelegram(t, s)
+			configureTelegram(t, s)
 			fr := withFakeRetries(s)
 			j := retryJob(t, s, "j", 2)
 			withRunner(s, exitWith(1))
 			s.Fire(j.ID, at)
 			settle(s)
-			if fr.count() != 1 {
-				t.Fatalf("retries = %d", fr.count())
+			if fr.count() != 1 || len(tg.all()) != 0 {
+				t.Fatalf("retries = %d, alerts = %d", fr.count(), len(tg.all()))
 			}
 			c.cancel(t, s, j)
 			before := 0
@@ -332,6 +338,9 @@ func TestRetryCancelledByScheduleEditDisableDelete(t *testing.T) {
 				if n := len(runsOf(t, s, j.ID)); n != before {
 					t.Fatalf("runs %d -> %d", before, n)
 				}
+			}
+			if n := len(tg.all()); n != c.alerts {
+				t.Fatalf("alerts = %d, want %d", n, c.alerts)
 			}
 		})
 	}
@@ -380,8 +389,11 @@ func TestRetryNotCancelledByRunNow(t *testing.T) {
 	}
 }
 
+// A retry that finds the job busy is skipped, and the failure it would have retried is alerted.
 func TestRetrySkippedWhileBusy(t *testing.T) {
 	s := newTestService(t)
+	tg := newFakeTelegram(t, s)
+	configureTelegram(t, s)
 	fr := withFakeRetries(s)
 	j := retryJob(t, s, "j", 1)
 	at := time.Date(2026, 1, 2, 3, 5, 0, 0, time.UTC)
@@ -410,6 +422,73 @@ func TestRetrySkippedWhileBusy(t *testing.T) {
 	}
 	if len(r) != 3 || skipped == nil || skipped.Attempt != 2 || skipped.Trigger != "schedule" || !skipped.ScheduledAt.Equal(at) {
 		t.Fatalf("runs = %+v", r)
+	}
+	if c := tg.all(); len(c) != 1 || !strings.Contains(c[0].form.Get("text"), "Run #1 ") {
+		t.Fatalf("alerts = %+v", c)
+	}
+}
+
+// A failed manual run replaces a pending scheduled retry: the replaced chain's
+// failure is alerted and only the new chain continues.
+func TestRetryReplacedByFailedRunNow(t *testing.T) {
+	s := newTestService(t)
+	tg := newFakeTelegram(t, s)
+	configureTelegram(t, s)
+	fr := withFakeRetries(s)
+	j := retryJob(t, s, "j", 1)
+	withRunner(s, exitWith(1))
+	s.Fire(j.ID, time.Date(2026, 1, 2, 3, 5, 0, 0, time.UTC))
+	settle(s)
+	if _, err := s.RunNow(ctx, actor, j.ID); err != nil {
+		t.Fatal(err)
+	}
+	settle(s)
+	if c := tg.all(); fr.count() != 2 || len(c) != 1 || !strings.Contains(c[0].form.Get("text"), "Run #1 ") {
+		t.Fatalf("retries = %d, alerts = %+v", fr.count(), c)
+	}
+	fr.fire(s, 0) // the replaced timer
+	if n := len(runsOf(t, s, j.ID)); n != 2 {
+		t.Fatalf("replaced retry ran: %d runs", n)
+	}
+	fr.fire(s, 1)
+	r := runsOf(t, s, j.ID)
+	if len(r) != 3 || r[0].Attempt != 2 || r[0].Trigger != "manual" || len(tg.all()) != 2 {
+		t.Fatalf("runs = %+v, alerts = %d", r, len(tg.all()))
+	}
+}
+
+// An every-minute job whose retry is always cancelled by the next fire still reports each failure.
+func TestRetryCancelledByEachFireAlerts(t *testing.T) {
+	s := newTestService(t)
+	tg := newFakeTelegram(t, s)
+	configureTelegram(t, s)
+	withFakeRetries(s)
+	j := retryJob(t, s, "j", 3)
+	withRunner(s, exitWith(1))
+	at := time.Date(2026, 1, 2, 3, 5, 0, 0, time.UTC)
+	for i := range 3 {
+		s.Fire(j.ID, at.Add(time.Duration(i)*time.Minute))
+		settle(s)
+	}
+	if n := len(tg.all()); n != 2 {
+		t.Fatalf("alerts = %d, want 2 (the third fire's retry is still pending)", n)
+	}
+}
+
+// An alert for a run whose job was deleted meanwhile is dropped quietly.
+func TestAlertForDeletedJob(t *testing.T) {
+	s := newTestService(t)
+	tg := newFakeTelegram(t, s)
+	configureTelegram(t, s)
+	j := mustJob(t, s, "j")
+	withRunner(s, exitWith(0))
+	id, _ := s.RunNow(ctx, actor, j.ID)
+	settle(s)
+	if err := s.DeleteJob(ctx, actor, j.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.sendAlert(ctx, id); err != nil || len(tg.all()) != 0 {
+		t.Fatalf("err = %v, alerts = %d", err, len(tg.all()))
 	}
 }
 

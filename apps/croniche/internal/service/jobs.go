@@ -237,7 +237,7 @@ func (s *Service) nextUpdatedAt(prev time.Time) int64 {
 }
 
 // notify tells the scheduler about committed jobs; the caller holds jobMu.
-// A changed job also loses its pending retry.
+// A changed job also loses its pending retry, whose failure is then alerted.
 func (s *Service) notify(jobs ...Job) error {
 	for _, j := range jobs {
 		s.cancelRetries(j.ID)
@@ -395,7 +395,7 @@ func (s *Service) reserveDelete(id int64) error {
 		return ErrJobRunning
 	}
 	s.busy[id] = busyEntry{deleting: true}
-	s.stopRetryLocked(id)
+	s.stopRetryLocked(id, false) // the job and its runs are about to go
 	return nil
 }
 

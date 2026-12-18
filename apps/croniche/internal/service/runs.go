@@ -96,7 +96,7 @@ func (s *Service) release(id int64) {
 // instant replaces a retry still waiting from an earlier one.
 func (s *Service) Fire(jobID int64, scheduledAt time.Time) {
 	s.runMu.Lock()
-	s.stopRetryLocked(jobID)
+	s.stopRetryLocked(jobID, true)
 	r := s.claimLocked(jobID, &scheduledAt)
 	s.runMu.Unlock()
 	s.start(jobID, r, "schedule", &scheduledAt, 1)
@@ -412,7 +412,7 @@ func (s *Service) Shutdown() {
 	s.runMu.Lock()
 	s.closing = true
 	for id := range s.retries {
-		s.stopRetryLocked(id)
+		s.stopRetryLocked(id, false)
 	}
 	s.runMu.Unlock()
 	s.cancel()

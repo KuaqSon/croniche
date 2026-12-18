@@ -10,6 +10,7 @@ const maxRetryDelay = 6 * time.Hour
 // none, in Service.retries and does nothing.
 type pendingRetry struct {
 	timer   *time.Timer
+	runID   int64 // the failed run, alerted if this retry never runs
 	trigger string
 	at      *time.Time // the failed run's scheduled instant; nil for a manual run
 	attempt int
@@ -28,22 +29,28 @@ func retryDelay(backoffSec, attempt int) time.Duration {
 	return min(d, maxRetryDelay)
 }
 
-// stopRetryLocked drops the job's pending retry; the caller holds runMu.
-func (s *Service) stopRetryLocked(id int64) {
+// stopRetryLocked drops the job's pending retry; the caller holds runMu. The
+// failure it would have retried is then final, so it is alerted when alert is
+// set and the app is not shutting down. wg.Add in alert is safe here: it runs
+// under runMu while not closing.
+func (s *Service) stopRetryLocked(id int64, alert bool) {
 	if p := s.retries[id]; p != nil {
 		p.timer.Stop()
 		delete(s.retries, id)
+		if alert && !s.closing {
+			s.alert(p.runID)
+		}
 	}
 }
 
-// cancelRetries drops the jobs' pending retries and keeps a run of them that
-// is in flight from scheduling one. It takes runMu, so a caller holding jobMu
+// cancelRetries drops the jobs' pending retries, alerting the failures they
+// would have retried, and keeps a run of them that is in flight from scheduling one. It takes runMu, so a caller holding jobMu
 // keeps the lock order.
 func (s *Service) cancelRetries(ids ...int64) {
 	s.runMu.Lock()
 	defer s.runMu.Unlock()
 	for _, id := range ids {
-		s.stopRetryLocked(id)
+		s.stopRetryLocked(id, true)
 		if e, ok := s.busy[id]; ok {
 			e.noRetry = true
 			s.busy[id] = e
@@ -61,7 +68,8 @@ func (s *Service) finish(jobID int64, l launch, status string, shutdown bool) {
 	delete(s.busy, jobID)
 	retry := (status == "failed" || status == "timeout") && l.attempt <= l.retryMax && !e.noRetry && !s.closing
 	if retry {
-		p := &pendingRetry{trigger: l.trigger, at: l.at, attempt: l.attempt + 1}
+		s.stopRetryLocked(jobID, true) // a manual run's new chain replaces a scheduled one
+		p := &pendingRetry{runID: l.runID, trigger: l.trigger, at: l.at, attempt: l.attempt + 1}
 		// the callback blocks on runMu until p is stored
 		p.timer = s.afterFunc(retryDelay(l.backoffSec, p.attempt), func() { s.fireRetry(jobID, p) })
 		s.retries[jobID] = p
@@ -82,6 +90,9 @@ func (s *Service) fireRetry(jobID int64, p *pendingRetry) {
 	}
 	delete(s.retries, jobID)
 	r := s.claimLocked(jobID, p.at)
+	if r == busy { // recorded as skipped: the failure is final
+		s.alert(p.runID)
+	}
 	s.runMu.Unlock()
 	s.start(jobID, r, p.trigger, p.at, p.attempt)
 }
