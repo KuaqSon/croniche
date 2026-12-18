@@ -2,8 +2,13 @@
 # Rehearses the production install of apps/croniche/README.md inside a Docker
 # container that runs real systemd and nginx, then checks the result through
 # nginx. The README's Install, Upgrade and Backup and restore blocks run as
-# written, with two substitutions: a self-signed certificate replaces certbot
-# (no DNS here) and the admin password comes from stdin.
+# written, with these substitutions: the build line is dropped (the script
+# builds the binary itself), a self-signed certificate replaces certbot (no DNS
+# here), and the admin password comes from stdin. nginx, certbot and the other
+# packages are preinstalled in the image, so the apt-get line is a no-op. The
+# code block marked `sni-stream` (the proxy_protocol edit for hosts whose
+# stream block owns 443) is skipped by design: this rehearsal has a plain 443
+# listener.
 #
 # Usage: tools/rehearse-deploy.sh    (needs docker and go; a few minutes)
 # Prints PASS or FAIL per check and exits non-zero if any check fails. The
@@ -30,7 +35,7 @@ if [[ ${1:-} != --inside ]]; then
 
   # block SECTION [N]: the lines of the Nth code block (all if N is 0) of a README section.
   block() {
-    awk -v s="## $1" -v n="${2:-0}" '/^## /{on=($0==s)} on&&/^```/{c=!c; if(c)k++; next} on&&c&&(n==0||k==n)' "$readme"
+    awk -v s="## $1" -v n="${2:-0}" '/^## /{on=($0==s)} on&&/^```/{c=!c; if(c){k++; sk=($0~/sni-stream/)} next} on&&c&&!sk&&(n==0||k==n)' "$readme"
   }
   block Install | grep -v '^CGO_ENABLED=' | while IFS= read -r line; do
     case $line in
@@ -43,6 +48,7 @@ if [[ ${1:-} != --inside ]]; then
   block 'Backup and restore' 1 >"$tmp/work/backup.sh"
   block 'Backup and restore' 2 >"$tmp/work/restore.sh"
   if ! grep -q 'openssl req' "$tmp/work/install.sh" || ! grep -q '"$PW" | runuser' "$tmp/work/install.sh" ||
+    grep -q 4443 "$tmp/work/install.sh" || ! grep -q '^```sh sni-stream' "$readme" ||
     [[ ! -s $tmp/work/upgrade.sh || ! -s $tmp/work/backup.sh || ! -s $tmp/work/restore.sh ]]; then
     echo "README layout changed: could not extract the install, upgrade and backup steps" >&2
     exit 1
@@ -167,10 +173,11 @@ left=$(pgrep -u deploy -x sleep)
 [[ -n $sleeping && $STATUS == interrupted && -z $left ]]
 check $? "6 runner restart: run interrupted, no sleep left" "sleep before: '$sleeping', status $STATUS, left: '$left'"
 
-# 7. Login limit. nginx overwrites X-Forwarded-For with the real client
-# address (127.0.0.1 here), so five failures with a forged 198.51.100.1 lock
-# out 127.0.0.1: the sixth try gets 429, and so does a correct password sent
-# right after with a different forged address. Expected: 401 x5, 429, 429.
+# 7. Login limit. nginx must not pass the client's X-Forwarded-For through.
+# Five failures with a forged 198.51.100.1 should count against the real client
+# address (127.0.0.1 here): the sixth try gets 429, and so does a correct
+# password sent right after with a different forged address. Expected: 401 x5,
+# 429, 429, and the journal names ip=127.0.0.1.
 login() { "${CURL[@]}" -o /dev/null -w '%{http_code}' -H "X-Forwarded-For: $1" --data-urlencode username=admin --data-urlencode "password=$2" "$B/login"; }
 codes=
 for i in 1 2 3 4 5 6; do codes+="$(login 198.51.100.1 "wrong-password-$i") "; done
@@ -231,8 +238,8 @@ for u in croniche croniche-runner; do
   p=$(pid "$u.service")
   mem+="$u=$(awk '/^Pss:/{print $2}' "/proc/$p/smaps_rollup" 2>/dev/null) kB "
 done
-[[ $mem =~ ^croniche=[0-9]+\ kB\ croniche-runner=[0-9]+\ kB\ $ ]]
-check $? "10 idle PSS: $mem" "$mem"
+[[ $mem =~ ^croniche=([0-9]+)\ kB\ croniche-runner=([0-9]+)\ kB\ $ ]] && ((BASH_REMATCH[1] + BASH_REMATCH[2] < 51200))
+check $? "10 idle PSS (budget 50 MB): $mem" "$mem; need numbers and a sum under 51200 kB"
 
 echo
 if ((fails)); then echo "$fails check(s) FAILED"; exit 1; fi
