@@ -476,13 +476,27 @@ func TestMCPRateLimit(t *testing.T) {
 	}
 }
 
-// Wrong tokens count per client address, with the login form: the sixth gets
-// 429 before any lookup, so even a valid token from there is refused.
+// Wrong tokens count per client address: the sixth gets 429 before any lookup,
+// so even a valid token from there is refused. The login form keeps its own
+// count, so neither side locks the other out.
 func TestMCPBadTokenRateLimited(t *testing.T) {
 	e := newEnv(t, nil)
 	_, sec := e.token("read")
 	from := func(ip string) func(*http.Request) {
 		return func(r *http.Request) { r.Header.Set("X-Forwarded-For", ip) }
+	}
+	login := func(ip, pass string) int {
+		t.Helper()
+		form := url.Values{"username": {"admin"}, "password": {pass}}
+		lr, _ := http.NewRequest("POST", e.url+"/login", strings.NewReader(form.Encode()))
+		lr.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		from(ip)(lr)
+		resp, err := http.DefaultTransport.RoundTrip(lr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
 	}
 	bad := "cnch_" + strings.Repeat("B", 43)
 	for i := range 5 {
@@ -500,17 +514,34 @@ func TestMCPBadTokenRateLimited(t *testing.T) {
 	if resp, body := e.post(sec, listTools, from("198.51.100.8")); resp.StatusCode != 200 || !strings.Contains(body, "list_jobs") {
 		t.Errorf("valid token from another address: %d %s", resp.StatusCode, body)
 	}
-	form := url.Values{"username": {"admin"}, "password": {"correct horse battery"}}
-	lr, _ := http.NewRequest("POST", e.url+"/login", strings.NewReader(form.Encode()))
-	lr.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	from("198.51.100.7")(lr)
-	login, err := http.DefaultTransport.RoundTrip(lr)
-	if err != nil {
-		t.Fatal(err)
+	if code := login("198.51.100.7", "correct horse battery"); code != 303 {
+		t.Errorf("login from the address blocked on /mcp: %d", code)
 	}
-	login.Body.Close()
-	if login.StatusCode != 429 {
-		t.Errorf("login from the blocked address: %d", login.StatusCode)
+	// and the reverse: failed logins leave the address's tokens working
+	for i := range 5 {
+		if code := login("198.51.100.9", "wrong password!"); code != 401 {
+			t.Fatalf("bad login %d: %d", i+1, code)
+		}
+	}
+	if resp, _ := e.post(sec, listTools, from("198.51.100.9")); resp.StatusCode != 200 {
+		t.Errorf("valid token after failed logins: %d", resp.StatusCode)
+	}
+}
+
+// The first refused call of a lockout is logged, once.
+func TestMCPTokenBlockLogged(t *testing.T) {
+	var buf bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
+	e := newEnv(t, nil)
+	bad := "cnch_" + strings.Repeat("C", 43)
+	xff := func(r *http.Request) { r.Header.Set("X-Forwarded-For", "198.51.100.20") }
+	for range 8 {
+		e.post(bad, listTools, xff)
+	}
+	if out := buf.String(); strings.Count(out, "mcp token blocked") != 1 || !strings.Contains(out, "198.51.100.20") || strings.Contains(out, "login blocked") {
+		t.Errorf("log:\n%s", out)
 	}
 }
 

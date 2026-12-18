@@ -1,5 +1,5 @@
-// Package iplimit counts failed credential checks per client address: wrong
-// passwords on the web UI and wrong Bearer tokens on /mcp share one count.
+// Package iplimit counts failed credential checks per client address. The web
+// UI's passwords and /mcp's Bearer tokens each have their own Limiter.
 package iplimit
 
 import (
@@ -57,14 +57,16 @@ type Limiter struct {
 	now       func() time.Time
 	m         map[netip.Prefix]*attempts
 	lastPrune time.Time
+	blockMsg  string // logged at the first refusal of each lockout
 }
 
-// New returns an empty Limiter; now may be nil, meaning time.Now.
-func New(now func() time.Time) *Limiter {
+// New returns an empty Limiter that logs blockMsg when it starts refusing an
+// address; now may be nil, meaning time.Now.
+func New(now func() time.Time, blockMsg string) *Limiter {
 	if now == nil {
 		now = time.Now
 	}
-	return &Limiter{now: now, m: map[netip.Prefix]*attempts{}}
+	return &Limiter{now: now, m: map[netip.Prefix]*attempts{}, blockMsg: blockMsg}
 }
 
 // bucket is one count an address falls in, with its limit.
@@ -73,13 +75,14 @@ type bucket struct {
 	max int
 }
 
-// buckets are the counts for ip: its /32, or its /64 and /48.
+// buckets are the counts for ip: its /32, or its /64 and /48. An unreadable
+// address has one bucket, the zero Prefix, so it is not counted twice.
 func buckets(ip netip.Addr) []bucket {
-	if ip.Is4() {
+	if ip.Is4() || !ip.IsValid() {
 		p, _ := ip.Prefix(32)
 		return []bucket{{p, maxFailures}}
 	}
-	p64, _ := ip.Prefix(64) // the zero Addr gives the zero Prefix
+	p64, _ := ip.Prefix(64)
 	p48, _ := ip.Prefix(48)
 	return []bucket{{p64, maxFailures}, {p48, maxFailures48}}
 }
@@ -94,15 +97,15 @@ func (l *Limiter) current(k netip.Prefix, now time.Time) *attempts {
 	return a
 }
 
-// blocked says how long ip stays refused; ok is false while it is. With log,
-// the first refusal from each full count is logged.
-func (l *Limiter) blocked(ip netip.Addr, now time.Time, log bool) (retryAfter time.Duration, ok bool) {
+// blocked says how long ip stays refused; ok is false while it is. The first
+// refusal from each full count is logged.
+func (l *Limiter) blocked(ip netip.Addr, now time.Time) (retryAfter time.Duration, ok bool) {
 	for _, b := range buckets(ip) {
 		if a := l.current(b.key, now); a != nil && a.n >= b.max {
 			retryAfter = max(retryAfter, a.reset.Sub(now))
-			if log && !a.logged {
+			if !a.logged {
 				a.logged = true
-				slog.Warn("login blocked", "ip", ip.String(), "prefix", b.key.String())
+				slog.Warn(l.blockMsg, "ip", ip.String(), "prefix", b.key.String())
 			}
 		}
 	}
@@ -113,7 +116,7 @@ func (l *Limiter) blocked(ip netip.Addr, now time.Time, log bool) (retryAfter ti
 func (l *Limiter) Blocked(ip netip.Addr) (retryAfter time.Duration, ok bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.blocked(ip, l.now(), false)
+	return l.blocked(ip, l.now())
 }
 
 // Take counts an attempt before the credential is checked. When ok is false the
@@ -130,7 +133,7 @@ func (l *Limiter) Take(ip netip.Addr) (retryAfter time.Duration, ok bool) {
 			}
 		}
 	}
-	if wait, ok := l.blocked(ip, now, true); !ok {
+	if wait, ok := l.blocked(ip, now); !ok {
 		return wait, false
 	}
 	for _, b := range buckets(ip) {

@@ -108,7 +108,7 @@ func New(svc *service.Service, now func() time.Time) http.Handler {
 	if now == nil {
 		now = time.Now
 	}
-	s := &server{svc: svc, lim: iplimit.New(now), now: now}
+	s := &server{svc: svc, lim: iplimit.New(now, "login blocked"), now: now}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /login", s.loginPage)
 	mux.HandleFunc("POST /login", s.loginSubmit)
@@ -148,7 +148,7 @@ func New(svc *service.Service, now func() time.Time) http.Handler {
 	mux.HandleFunc("GET /schedule/preview", s.schedulePreview)
 	mux.HandleFunc("GET /static/", serveStatic)
 	mux.HandleFunc("POST /logout", s.logout)
-	mux.Handle("/mcp", mcpserver.New(svc, now, s.lim)) // the SDK answers 405 to anything but POST
+	mux.Handle("/mcp", mcpserver.New(svc, now, iplimit.New(now, "mcp token blocked"))) // the SDK answers 405 to anything but POST
 	return securityHeaders(http.NewCrossOriginProtection().Handler(s.guard(mux)))
 }
 

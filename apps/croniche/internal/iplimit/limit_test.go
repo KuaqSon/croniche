@@ -52,7 +52,7 @@ func TestClientIP(t *testing.T) {
 
 func TestLimiter(t *testing.T) {
 	clk := &clock{time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)}
-	l := New(clk.Now)
+	l := New(clk.Now, "blocked")
 	ip := netip.MustParseAddr("1.1.1.1")
 	for i := 0; i < 5; i++ {
 		if _, ok := l.Take(ip); !ok {
@@ -80,7 +80,7 @@ func TestLimiter(t *testing.T) {
 
 // One subscriber usually gets a /48: 20 failures across its /64s block the rest of it.
 func TestLimiter48(t *testing.T) {
-	l := New((&clock{time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)}).Now)
+	l := New((&clock{time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)}).Now, "blocked")
 	for i := range 20 {
 		ip := netip.AddrFrom16([16]byte{0x20, 0x01, 0x0d, 0xb8, 0, 1, 0, byte(i), 15: 1})
 		if _, ok := l.Take(ip); !ok {
@@ -98,7 +98,7 @@ func TestLimiter48(t *testing.T) {
 // Expired entries are dropped at most once a minute.
 func TestLimiterPrunesOncePerMinute(t *testing.T) {
 	clk := &clock{time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)}
-	l := New(clk.Now)
+	l := New(clk.Now, "blocked")
 	l.Take(netip.MustParseAddr("10.0.0.1"))
 	clk.Add(failWindow - 10*time.Second)
 	l.Take(netip.MustParseAddr("10.0.0.2")) // prunes; 10.0.0.1 has not expired yet
@@ -111,5 +111,18 @@ func TestLimiterPrunesOncePerMinute(t *testing.T) {
 	l.Take(netip.MustParseAddr("10.0.0.4"))
 	if n := len(l.m); n != 3 {
 		t.Errorf("%d entries after a minute, want 3", n)
+	}
+}
+
+// An address that could not be read is counted once, not once per bucket.
+func TestLimiterZeroAddr(t *testing.T) {
+	l := New((&clock{time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)}).Now, "blocked")
+	for i := range 5 {
+		if _, ok := l.Take(netip.Addr{}); !ok {
+			t.Fatalf("attempt %d refused", i+1)
+		}
+	}
+	if _, ok := l.Take(netip.Addr{}); ok {
+		t.Error("6th attempt allowed")
 	}
 }

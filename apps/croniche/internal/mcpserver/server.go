@@ -23,7 +23,7 @@ type deps struct {
 	svc *service.Service
 	now func() time.Time
 	lim *limits
-	ips *iplimit.Limiter // failed token checks per client address, shared with the login form
+	ips *iplimit.Limiter // wrong tokens per client address
 }
 
 // New returns the /mcp handler. now may be nil, meaning time.Now. ips counts

@@ -159,7 +159,7 @@ nginx -t
 systemctl reload nginx
 ```
 
-From outside the range, `curl -s -o /dev/null -w '%{http_code}\n' https://$HOST/login` prints `403`, and `curl -s -o /dev/null -w '%{http_code}\n' -X POST https://$HOST/mcp` prints `401` (no token). Keep `proxy_set_header X-Forwarded-For $remote_addr;` in both blocks: Croniche counts wrong MCP tokens per client address with the same limit as failed logins, so a client that sends five wrong tokens is refused for 15 minutes before any token is looked up. On an SNI host (step 5) `$remote_addr` is already the real client address.
+From outside the range, `curl -s -o /dev/null -w '%{http_code}\n' https://$HOST/login` prints `403`, and `curl -s -o /dev/null -w '%{http_code}\n' -X POST https://$HOST/mcp` prints `401` (no token). Keep `proxy_set_header X-Forwarded-For $remote_addr;` in both blocks: Croniche counts wrong MCP tokens per client address, so a client that sends five wrong tokens is refused on `/mcp` for 15 minutes before any token is looked up. This count is separate from the login form's, so an agent still using a revoked token does not lock you out of the web UI. On an SNI host (step 5) `$remote_addr` is already the real client address.
 
 ## Security notes
 
@@ -168,7 +168,7 @@ From outside the range, `curl -s -o /dev/null -w '%{http_code}\n' https://$HOST/
 - Anyone who logs in to the web UI can run commands as the job user. Use a long password.
 - Any local process, jobs included, can connect to `127.0.0.1:890` directly and send its own `X-Forwarded-For`, which bypasses the per-IP login limit. This is an accepted limit: the 12-character password minimum makes brute force impractical.
 - If the disk fills up, `serve` may fail to start. Free space (old run logs in `/var/lib/croniche/logs`, `journalctl --vacuum-size=200M`), then run `systemctl start croniche.service`.
-- Failed logins and wrong MCP tokens share one limit per client address, which nginx passes in `X-Forwarded-For`: 5 failures in 15 minutes per IPv4 address or IPv6 /64, and 20 per IPv6 /48. Behind a proxy such as Cloudflare, nginx sees the proxy's address, so every visitor shares one counter and five failures lock everyone out for 15 minutes. Configure nginx's `real_ip` module with the proxy's address ranges before putting Croniche behind one.
+- Failed logins and wrong MCP tokens are limited per client address, which nginx passes in `X-Forwarded-For`: 5 failures in 15 minutes per IPv4 address or IPv6 /64, and 20 per IPv6 /48. Logins and `/mcp` have separate counts. Behind a proxy such as Cloudflare, nginx sees the proxy's address, so every visitor shares one counter and five failures lock everyone out for 15 minutes. Configure nginx's `real_ip` module with the proxy's address ranges before putting Croniche behind one.
 
 ## Troubleshooting
 

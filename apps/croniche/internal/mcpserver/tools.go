@@ -195,7 +195,7 @@ func (d *deps) listJobs(ctx context.Context, _ service.Actor, in listJobsIn) (li
 	}
 	tag, ok := service.NormalizeTag(strings.TrimSpace(in.Tag))
 	if tag != "" && !ok {
-		return listJobsOut{}, &service.ValidationError{Field: "tag", Message: "must be 1 to 32 characters from a-z, 0-9, dot, underscore and dash"}
+		return listJobsOut{}, &service.ValidationError{Field: "tag", Message: "must be " + service.TagRule}
 	}
 	// ponytail: pages in memory over the filtered jobs; SQL paging when job counts reach thousands
 	all, err := d.svc.ListJobs(ctx, service.JobFilter{Tag: tag, Query: query, Enabled: in.Enabled}, 0, 0)
