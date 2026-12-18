@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"syscall"
 )
@@ -20,6 +21,7 @@ const usage = `usage:
   croniche serve  -data <dir> -runner-socket <path> [-key <path>] [-port <n>] [-telegram-api <url>]
   croniche runner [-socket <path>]
   croniche admin  -data <dir> -username <name>   (the password is read from the terminal or stdin)
+  croniche version
 `
 
 // errUsage marks a command line mistake: the usage text is printed and the exit code is 2.
@@ -28,11 +30,11 @@ var errUsage = errors.New("usage")
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	os.Exit(run(ctx, os.Args[1:], os.Stdin, os.Stderr))
+	os.Exit(run(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 }
 
-func run(ctx context.Context, args []string, stdin *os.File, stderr io.Writer) int {
-	err := dispatch(ctx, args, stdin, stderr)
+func run(ctx context.Context, args []string, stdin *os.File, stdout, stderr io.Writer) int {
+	err := dispatch(ctx, args, stdin, stdout, stderr)
 	switch {
 	case err == nil:
 		return 0
@@ -46,7 +48,7 @@ func run(ctx context.Context, args []string, stdin *os.File, stderr io.Writer) i
 	}
 }
 
-func dispatch(ctx context.Context, args []string, stdin *os.File, stderr io.Writer) error {
+func dispatch(ctx context.Context, args []string, stdin *os.File, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
 		return fmt.Errorf("%w: missing command", errUsage)
 	}
@@ -90,9 +92,37 @@ func dispatch(ctx context.Context, args []string, stdin *os.File, stderr io.Writ
 			return fmt.Errorf("%w: -data and -username are required", errUsage)
 		}
 		return setAdmin(ctx, *data, *user, stdin, stderr)
+	case "version":
+		if err := parse(fs, args[1:]); err != nil {
+			return err
+		}
+		fmt.Fprintln(stdout, version())
+		return nil
 	default:
 		return fmt.Errorf("%w: unknown command %q", errUsage, args[0])
 	}
+}
+
+// version names the build: the module version, then the commit it was built from.
+func version() string {
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return "croniche (devel)"
+	}
+	v := "croniche " + info.Main.Version
+	var rev, dirty string
+	for _, s := range info.Settings {
+		switch {
+		case s.Key == "vcs.revision":
+			rev = s.Value[:min(7, len(s.Value))]
+		case s.Key == "vcs.modified" && s.Value == "true":
+			dirty = "-dirty"
+		}
+	}
+	if rev != "" {
+		v += " " + rev + dirty
+	}
+	return v
 }
 
 func parse(fs *flag.FlagSet, args []string) error {

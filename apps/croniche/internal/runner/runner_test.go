@@ -500,3 +500,38 @@ func TestShutdownForwardsGraceOutput(t *testing.T) {
 		t.Fatalf("err=%v out=%q", err, buf.String())
 	}
 }
+
+// flakyListener fails Accept with temporary errors before handing over to the real listener.
+type flakyListener struct {
+	net.Listener
+	fails int
+}
+
+func (l *flakyListener) Accept() (net.Conn, error) {
+	if l.fails > 0 {
+		l.fails--
+		errs := []error{syscall.EMFILE, syscall.ENFILE, syscall.ECONNABORTED}
+		return nil, &net.OpError{Op: "accept", Net: "unix", Err: os.NewSyscallError("accept", errs[l.fails%len(errs)])}
+	}
+	return l.Listener.Accept()
+}
+
+func TestRunnerAcceptRetriesTemporaryErrors(t *testing.T) {
+	l, sock := listen(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- Serve(ctx, &flakyListener{Listener: l, fails: 3}) }()
+	t.Cleanup(func() { cancel(); <-done })
+	rctx, rcancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer rcancel()
+	var out bytes.Buffer
+	res, err := Client{Socket: sock}.Run(rctx, Request{Command: "echo hi", TimeoutSec: 30}, &out)
+	if err != nil || out.String() != "hi\n" || res.ExitCode != 0 {
+		t.Fatalf("out %q, result %+v, err %v", out.String(), res, err)
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("Serve returned: %v", err)
+	default:
+	}
+}

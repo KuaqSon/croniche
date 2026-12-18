@@ -96,6 +96,7 @@ Run from `apps/croniche/`:
 - Build: `CGO_ENABLED=0 go build -ldflags "-s -w" -o croniche .`
 - Serve: `./croniche serve -data <dir> -runner-socket <path> [-key <path>] [-port <n>] [-telegram-api <url>]` (the key defaults to `<dir>/secret.key`; HTTP listens on `127.0.0.1:<port>`, default 8080, `0` lets the system choose and the `serving` log line shows the address; `-telegram-api` points alerts at another Bot API root, for tests)
 - Admin: `./croniche admin -data <dir> -username <name>` creates the login account, or resets its name and password and logs out every session; stop `serve` first. The password is typed twice on a terminal, or read as one line from stdin
+- Version: `./croniche version` prints the module version and the commit it was built from
 - Runner: `./croniche runner -socket <path>` creates a 0600 socket for development; without `-socket` it takes the socket systemd passes on fd 3
 - CSS (after changing templates or `internal/web/styles/app.css`): `go generate ./internal/web`; check it is current with `CRONICHE_CSS=1 go test -run CSSUpToDate ./internal/web/`
 - MCP: create a token on the Tokens page, then point an MCP client (streamable HTTP) at `http://127.0.0.1:<port>/mcp` with the header `Authorization: Bearer <token>`

@@ -39,12 +39,12 @@ func TestBadCommandLines(t *testing.T) {
 		{"serve", "-data", "d", "-runner-socket", "s", "-port", "65536"}, {"serve", "-data", "d", "-runner-socket", "s", "-port", "-1"},
 	} {
 		var out bytes.Buffer
-		if code := run(context.Background(), args, os.Stdin, &out); code == 0 || !strings.Contains(out.String(), "usage:") {
+		if code := run(context.Background(), args, os.Stdin, &out, &out); code == 0 || !strings.Contains(out.String(), "usage:") {
 			t.Errorf("%q: exit %d, stderr %q; want non-zero with usage", args, code, out.String())
 		}
 	}
 	var out bytes.Buffer
-	run(context.Background(), []string{"bogus"}, os.Stdin, &out)
+	run(context.Background(), []string{"bogus"}, os.Stdin, &out, &out)
 	if !strings.HasPrefix(out.String(), `croniche: unknown command "bogus"`) {
 		t.Errorf("stderr %q does not start with the reason", out.String())
 	}
@@ -384,5 +384,52 @@ func TestOpenBoxRefusesNewKeyWithTelegramToken(t *testing.T) {
 	}
 	if _, err := os.Stat(key); !os.IsNotExist(err) {
 		t.Errorf("a new key was created: %v", err)
+	}
+}
+
+func TestServeRefusesForeignDataDir(t *testing.T) {
+	data := shortDir(t)
+	old := getuid
+	getuid = func() int { return os.Getuid() + 1 }
+	t.Cleanup(func() { getuid = old })
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	err := serve(ctx, serveConfig{dataDir: data, runnerSocket: filepath.Join(data, "r.sock"), keyPath: filepath.Join(data, "secret.key")})
+	if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("owned by uid %d", os.Getuid())) {
+		t.Fatalf("err = %v, want the owner's uid", err)
+	}
+	if entries, _ := os.ReadDir(data); len(entries) != 0 {
+		t.Errorf("serve created %d files", len(entries))
+	}
+}
+
+func TestVersionCommand(t *testing.T) {
+	var out, errOut bytes.Buffer
+	if code := run(context.Background(), []string{"version"}, os.Stdin, &out, &errOut); code != 0 {
+		t.Fatalf("exit %d, stderr %q", code, errOut.String())
+	}
+	if s := out.String(); !strings.HasPrefix(s, "croniche ") || strings.Count(s, "\n") != 1 || !strings.HasSuffix(s, "\n") {
+		t.Fatalf("output %q, want one line", s)
+	}
+	if code := run(context.Background(), []string{"version", "extra"}, os.Stdin, &out, &errOut); code != 2 {
+		t.Errorf("extra argument: exit %d", code)
+	}
+}
+
+func TestServeStopsDuringStartup(t *testing.T) {
+	data := shortDir(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // the signal arrives before serve listens
+	done := make(chan error, 1)
+	go func() {
+		done <- serve(ctx, serveConfig{dataDir: data, runnerSocket: filepath.Join(data, "r.sock"), keyPath: filepath.Join(data, "secret.key")})
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("err = %v, want a clean stop", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("serve did not stop within 1s")
 	}
 }

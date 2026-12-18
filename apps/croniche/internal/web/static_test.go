@@ -55,6 +55,7 @@ func TestStaticContentTypes(t *testing.T) {
 		"/static/app.css":         "text/css; charset=utf-8",
 		"/static/app.js":          "text/javascript; charset=utf-8",
 		"/static/inter-4.1.woff2": "font/woff2",
+		"/static/favicon.svg":     "image/svg+xml",
 	} {
 		if got := e.do("GET", p, nil).Header().Get("Content-Type"); got != want {
 			t.Errorf("%s: Content-Type %q, want %q", p, got, want)
@@ -83,5 +84,21 @@ func TestCSSUpToDate(t *testing.T) {
 	}
 	if !bytes.Equal(got, want) {
 		t.Fatal("static/app.css is stale: run go generate ./internal/web")
+	}
+}
+
+func TestFavicon(t *testing.T) {
+	e := newEnv(t)
+	u := asset("favicon.svg")
+	w := e.do("GET", u, nil)
+	if w.Code != 200 || w.Header().Get("Content-Type") != "image/svg+xml" || w.Body.Len() >= 1024 {
+		t.Fatalf("%s: %d %q, %d bytes", u, w.Code, w.Header().Get("Content-Type"), w.Body.Len())
+	}
+	link := `<link rel="icon" href="` + u + `" type="image/svg+xml">`
+	if body := e.do("GET", "/login", nil).Body.String(); !strings.Contains(body, link) {
+		t.Errorf("login page has no %s", link)
+	}
+	if body := e.do("GET", "/", nil, withCookie(e.login())).Body.String(); !strings.Contains(body, link) {
+		t.Errorf("signed-in page has no %s", link)
 	}
 }

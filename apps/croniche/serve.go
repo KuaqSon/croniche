@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
 	"strconv"
 	"sync"
 	"syscall"
@@ -25,6 +26,9 @@ const (
 	cleanupEvery    = time.Hour
 	shutdownTimeout = 5 * time.Second
 )
+
+// getuid is replaced in tests to stand for another user.
+var getuid = os.Getuid
 
 type serveConfig struct {
 	dataDir, runnerSocket, keyPath string
@@ -74,8 +78,21 @@ func newHTTPServer(h http.Handler) *http.Server {
 	}
 }
 
+// startupErr reports a failed startup step, unless a stop signal cancelled it:
+// the step's transaction rolled back, so serve stops cleanly instead.
+func startupErr(ctx context.Context, step string, err error) error {
+	if ctx.Err() != nil {
+		slog.Info("stopped during startup")
+		return nil
+	}
+	return fmt.Errorf("%s: %w", step, err)
+}
+
 // serve runs the scheduler until ctx is cancelled, then shuts down in order.
 func serve(ctx context.Context, c serveConfig) error {
+	if err := checkOwner(c.dataDir, getuid()); err != nil {
+		return err
+	}
 	syscall.Umask(0o077)
 	st, err := store.Open(c.dataDir)
 	if err != nil {
@@ -94,13 +111,13 @@ func serve(ctx context.Context, c serveConfig) error {
 	defer ln.Close()
 	svc := service.New(service.Config{Store: st, Box: box, Runner: runner.Client{Socket: c.runnerSocket}, TelegramAPI: c.telegramAPI})
 	if err := svc.RecoverRuns(ctx); err != nil {
-		return fmt.Errorf("recover runs: %w", err)
+		return startupErr(ctx, "recover runs", err)
 	}
 	sched := jobScheduler{schedule.New(svc.Fire)}
 	svc.SetScheduler(sched)
 	jobs, err := svc.ListJobs(ctx, 0, 0)
 	if err != nil {
-		return fmt.Errorf("load jobs: %w", err)
+		return startupErr(ctx, "load jobs", err)
 	}
 	for _, j := range jobs {
 		if err := sched.Sync(j); err != nil {
@@ -108,10 +125,10 @@ func serve(ctx context.Context, c serveConfig) error {
 		}
 	}
 	if err := svc.RecordMissed(ctx); err != nil {
-		return fmt.Errorf("record missed runs: %w", err)
+		return startupErr(ctx, "record missed runs", err)
 	}
 	if ok, err := svc.HasAdmin(ctx); err != nil {
-		return fmt.Errorf("check account: %w", err)
+		return startupErr(ctx, "check account", err)
 	} else if !ok {
 		slog.Warn(`no account yet: stop serve and run "croniche admin"`)
 	}

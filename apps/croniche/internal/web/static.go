@@ -8,13 +8,14 @@ import (
 	"path"
 )
 
-//go:embed static/app.css static/app.js static/*.woff2
+//go:embed static/app.css static/app.js static/*.woff2 static/favicon.svg
 var staticFS embed.FS
 
 var contentTypes = map[string]string{
 	".css":   "text/css; charset=utf-8",
 	".js":    "text/javascript; charset=utf-8",
 	".woff2": "font/woff2",
+	".svg":   "image/svg+xml",
 }
 
 // staticFiles maps each public URL path to the file content and its hash.

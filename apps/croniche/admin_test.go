@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -43,11 +44,11 @@ func TestAdminCreatesAndResets(t *testing.T) {
 	dir := shortDir(t)
 	args := []string{"admin", "-data", dir, "-username", "admin"}
 	var out bytes.Buffer
-	if code := run(context.Background(), args, pipeIn(t, "first password 1\n"), &out); code != 0 || !strings.Contains(out.String(), `created account "admin" in `+dir+"\n") {
+	if code := run(context.Background(), args, pipeIn(t, "first password 1\n"), &out, &out); code != 0 || !strings.Contains(out.String(), `created account "admin" in `+dir+"\n") {
 		t.Fatalf("create: exit %d, stderr %q", code, out.String())
 	}
 	out.Reset()
-	if code := run(context.Background(), args, pipeIn(t, "second password 2\n"), &out); code != 0 ||
+	if code := run(context.Background(), args, pipeIn(t, "second password 2\n"), &out, &out); code != 0 ||
 		!strings.Contains(out.String(), `updated account "admin" in `+dir+`; all sessions were logged out`) {
 		t.Fatalf("reset: exit %d, stderr %q", code, out.String())
 	}
@@ -91,7 +92,7 @@ func TestAdminWhileServing(t *testing.T) {
 	}
 	defer st.Close()
 	var out bytes.Buffer
-	code := run(context.Background(), []string{"admin", "-data", dir, "-username", "admin"}, pipeIn(t, "first password 1\n"), &out)
+	code := run(context.Background(), []string{"admin", "-data", dir, "-username", "admin"}, pipeIn(t, "first password 1\n"), &out, &out)
 	if code != 1 || !strings.Contains(out.String(), `stop "croniche serve" first`) {
 		t.Fatalf("exit %d, stderr %q", code, out.String())
 	}
@@ -100,7 +101,7 @@ func TestAdminWhileServing(t *testing.T) {
 func TestAdminDataDir(t *testing.T) {
 	dir := filepath.Join(shortDir(t), "missing")
 	var out bytes.Buffer
-	code := run(context.Background(), []string{"admin", "-data", dir, "-username", "admin"}, pipeIn(t, "first password 1\n"), &out)
+	code := run(context.Background(), []string{"admin", "-data", dir, "-username", "admin"}, pipeIn(t, "first password 1\n"), &out, &out)
 	if code != 1 || !strings.Contains(out.String(), dir) {
 		t.Fatalf("exit %d, stderr %q", code, out.String())
 	}
@@ -112,5 +113,23 @@ func TestAdminDataDir(t *testing.T) {
 	}
 	if err := checkOwner(shortDir(t), os.Geteuid()); err != nil {
 		t.Errorf("own directory: %v", err)
+	}
+}
+
+func TestAdminRejectsBadUsernameBeforePassword(t *testing.T) {
+	for _, name := range []string{"", strings.Repeat("a", 65), "two words"} {
+		dir := shortDir(t)
+		in := pipeIn(t, "first password 1\n")
+		var out bytes.Buffer
+		code := run(context.Background(), []string{"admin", "-data", dir, "-username", name}, in, &out, &out)
+		if code == 0 || !strings.Contains(out.String(), "username") {
+			t.Errorf("%q: exit %d, stderr %q", name, code, out.String())
+		}
+		if b, _ := io.ReadAll(in); string(b) != "first password 1\n" {
+			t.Errorf("%q: stdin was read (left %q)", name, b)
+		}
+		if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+			t.Errorf("%q: %d files created", name, len(entries))
+		}
 	}
 }

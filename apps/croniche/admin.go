@@ -38,6 +38,9 @@ func checkOwner(dir string, uid int) error {
 // setAdmin creates the login account, or resets its name and password, while
 // "serve" is stopped.
 func setAdmin(ctx context.Context, dataDir, username string, stdin *os.File, stderr io.Writer) error {
+	if err := service.ValidateUsername(username); err != nil { // before the prompt, like every check below
+		return err
+	}
 	if err := checkOwner(dataDir, os.Geteuid()); err != nil {
 		return err
 	}

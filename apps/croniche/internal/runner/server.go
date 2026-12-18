@@ -3,10 +3,13 @@ package runner
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -19,15 +22,28 @@ const (
 // writeTimeout bounds flushing output and the result once a job has ended.
 var writeTimeout = 30 * time.Second
 
-// Serve runs one job per connection until ctx is cancelled or Accept fails.
-// It stops every running job before it returns, and closes l.
+// Serve runs one job per connection until ctx is cancelled or Accept fails for
+// good: like net/http.Server, it retries temporary errors (out of descriptors,
+// an aborted connection) with a growing pause. It stops every running job
+// before it returns, and closes l.
 func Serve(ctx context.Context, l net.Listener) error {
 	jobs, cancel := context.WithCancel(ctx)
 	defer cancel()
 	defer context.AfterFunc(ctx, func() { l.Close() })()
 	var wg sync.WaitGroup
+	var pause time.Duration
 	for {
 		c, err := l.Accept()
+		if err != nil && ctx.Err() == nil && temporary(err) {
+			pause = min(max(2*pause, 5*time.Millisecond), time.Second)
+			slog.Warn("runner accept failed; retrying", "err", err, "in", pause)
+			select {
+			case <-time.After(pause):
+			case <-ctx.Done():
+			}
+			continue
+		}
+		pause = 0
 		if err != nil {
 			cancel()
 			wg.Wait()
@@ -39,6 +55,12 @@ func Serve(ctx context.Context, l net.Listener) error {
 		wg.Add(1)
 		go func() { defer wg.Done(); handle(jobs, c) }()
 	}
+}
+
+func temporary(err error) bool {
+	var t interface{ Timeout() bool }
+	return errors.Is(err, syscall.EMFILE) || errors.Is(err, syscall.ENFILE) ||
+		errors.Is(err, syscall.ECONNABORTED) || errors.As(err, &t) && t.Timeout()
 }
 
 func handle(srv context.Context, c net.Conn) {

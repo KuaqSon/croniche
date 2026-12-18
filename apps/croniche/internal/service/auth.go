@@ -75,11 +75,19 @@ func validPassword(pw string) bool {
 	return true
 }
 
+// ValidateUsername applies the rule SetAdmin enforces, for callers that check before asking for a password.
+func ValidateUsername(username string) error {
+	if !usernameRE.MatchString(username) {
+		return invalid("username", "use 1 to 64 letters, digits, dots, dashes or underscores")
+	}
+	return nil
+}
+
 // SetAdmin creates the one account, or resets its username and password and
 // ends every session. created reports which of the two happened.
 func (s *Service) SetAdmin(ctx context.Context, username, password string) (created bool, err error) {
-	if !usernameRE.MatchString(username) {
-		return false, invalid("username", "use 1 to 64 letters, digits, dots, dashes or underscores")
+	if err := ValidateUsername(username); err != nil {
+		return false, err
 	}
 	if !validPassword(password) {
 		return false, invalid("password", "use 12 to 1024 printable ASCII characters")

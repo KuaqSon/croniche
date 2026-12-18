@@ -17,6 +17,9 @@ import (
 
 // runRunner serves jobs on socket, or on the socket systemd passes when socket is empty.
 func runRunner(ctx context.Context, socket string) error {
+	if err := setNotDumpable(); err != nil {
+		return fmt.Errorf("prctl PR_SET_DUMPABLE: %w", err)
+	}
 	var l net.Listener
 	var err error
 	if socket != "" {
