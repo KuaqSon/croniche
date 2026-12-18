@@ -105,6 +105,8 @@ Run from `apps/croniche/`:
 
 The shipped binary is built with `CGO_ENABLED=0` and must not need CGO.
 
+Production install, upgrade, backup and troubleshooting (systemd units and nginx site in `deploy/`): `apps/croniche/README.md`. Keep its commands exact: they are meant to be pasted as written.
+
 ## 5. Before saying "done"
 
 - Run the domain's typecheck, lint, and tests, and exercise the change for real where possible. Report what you ran and the results, failures included.

@@ -1,0 +1,21 @@
+# The socket serve uses to send jobs to the runner. systemd owns it, so it
+# exists before either service starts and survives runner restarts.
+# SocketGroup=croniche: only root and the croniche group (serve) may connect;
+# the job user must not be in that group, or jobs could start other jobs.
+# systemd creates /run/croniche as root:root, so ExecStartPost gives it to the
+# croniche group; without that, serve could not reach the socket.
+
+[Unit]
+Description=Croniche runner socket
+
+[Socket]
+ListenStream=/run/croniche/runner.sock
+SocketUser=root
+SocketGroup=croniche
+SocketMode=0660
+DirectoryMode=0750
+Accept=no
+ExecStartPost=/usr/bin/chgrp croniche /run/croniche
+
+[Install]
+WantedBy=sockets.target

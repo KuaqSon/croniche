@@ -1,0 +1,16 @@
+# Runs jobs. Started on demand by croniche-runner.socket (fd 3).
+# User=: set this to the user that owns what the jobs manage. Never root.
+# KillMode=mixed: stop sends SIGTERM to the runner only, which stops its jobs
+# itself; whatever is left gets SIGKILL when TimeoutStopSec runs out.
+# No MemoryMax: jobs live in this unit's cgroup, so a limit would count them.
+
+[Unit]
+Description=Croniche runner
+Requires=croniche-runner.socket
+
+[Service]
+User=deploy
+ExecStart=/usr/local/bin/croniche runner
+KillMode=mixed
+TimeoutStopSec=30
+Restart=on-failure

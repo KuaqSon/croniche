@@ -1,0 +1,28 @@
+# Web UI, MCP endpoint, scheduler and database. Listens on 127.0.0.1:890
+# behind nginx. CAP_NET_BIND_SERVICE lets it bind a port below 1024, which
+# the job user cannot, so a job cannot take the port while serve is down.
+# The data lives in /var/lib/croniche (StateDirectory), owned by croniche.
+
+[Unit]
+Description=Croniche
+After=network.target croniche-runner.socket
+Wants=croniche-runner.socket
+
+[Service]
+User=croniche
+Group=croniche
+ExecStart=/usr/local/bin/croniche serve -data /var/lib/croniche -runner-socket /run/croniche/runner.sock -port 890
+StateDirectory=croniche
+StateDirectoryMode=0700
+Restart=on-failure
+TimeoutStopSec=15
+MemoryMax=256M
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+
+[Install]
+WantedBy=multi-user.target
