@@ -6,6 +6,7 @@ import (
 	"context"
 	"embed"
 	"errors"
+	"fmt"
 	"html/template"
 	"log/slog"
 	"net/http"
@@ -17,13 +18,70 @@ import (
 
 const (
 	cookieName = "__Host-croniche"
-	csp        = "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+	csp        = "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'; font-src 'self'"
 )
+
+//go:generate sh ../../../../tools/tailwind.sh -i styles/app.css -o static/app.css --minify
 
 //go:embed templates/*.html
 var templateFS embed.FS
 
-var templates = template.Must(template.ParseFS(templateFS, "templates/*.html"))
+var templates = template.Must(template.New("").Funcs(template.FuncMap{
+	"asset": asset,
+	"ts":    ts,
+	"tsp":   tsp,
+	"dur":   dur,
+	"bytes": byteSize,
+}).ParseFS(templateFS, "templates/*.html"))
+
+// page is the data every signed-in page gets. Nav is jobs, variables, audit or settings.
+type page struct {
+	Title, Nav string
+	User       service.User
+	Data       any
+}
+
+// ts renders a UTC time that app.js shows in the viewer's zone.
+func ts(t time.Time) template.HTML {
+	t = t.UTC()
+	return template.HTML(fmt.Sprintf(`<time datetime="%s">%s UTC</time>`, t.Format(time.RFC3339), t.Format("2006-01-02 15:04")))
+}
+
+func tsp(t *time.Time) template.HTML {
+	if t == nil {
+		return "\u2014"
+	}
+	return ts(*t)
+}
+
+// dur is how long a run took: "850ms", "1m 5s", "2h 3m"; "running" while end is nil.
+func dur(start time.Time, end *time.Time) string {
+	if end == nil {
+		return "running"
+	}
+	d := end.Sub(start)
+	switch {
+	case d < time.Second:
+		return fmt.Sprintf("%dms", max(d.Milliseconds(), 0))
+	case d < time.Minute:
+		return fmt.Sprintf("%ds", int(d.Seconds()))
+	case d < time.Hour:
+		return fmt.Sprintf("%dm %ds", int(d.Minutes()), int(d.Seconds())%60)
+	}
+	return fmt.Sprintf("%dh %dm", int(d.Hours()), int(d.Minutes())%60)
+}
+
+func byteSize(n int64) string {
+	if n < 1024 {
+		return fmt.Sprintf("%d B", n)
+	}
+	f, unit := float64(n), "KMGTPE"
+	i := 0
+	for f /= 1024; f >= 1024 && i < len(unit)-1; i++ {
+		f /= 1024
+	}
+	return fmt.Sprintf("%.1f %ciB", f, unit[i])
+}
 
 type server struct {
 	svc *service.Service
@@ -48,7 +106,8 @@ func New(svc *service.Service, now func() time.Time) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /login", s.loginPage)
 	mux.HandleFunc("POST /login", s.loginSubmit)
-	mux.HandleFunc("GET /{$}", s.home)
+	mux.HandleFunc("GET /{$}", s.jobs)
+	mux.HandleFunc("GET /static/", serveStatic)
 	mux.HandleFunc("POST /logout", s.logout)
 	return securityHeaders(http.NewCrossOriginProtection().Handler(s.guard(mux)))
 }
@@ -75,7 +134,7 @@ func fail(w http.ResponseWriter, r *http.Request, what string, err error) {
 
 // guard runs before the mux and decides on the exact request path, so a path
 // the mux would clean or redirect, or one that does not exist, still needs a
-// session. Only /login is open.
+// session. Only /login and the exact static files are open.
 func (s *server) guard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var u service.User
@@ -89,7 +148,7 @@ func (s *server) guard(next http.Handler) http.Handler {
 				return
 			}
 		}
-		if u.ID == 0 && r.URL.Path != "/login" {
+		if u.ID == 0 && r.URL.Path != "/login" && !isStatic(r) {
 			if r.Method == http.MethodGet || r.Method == http.MethodHead {
 				http.Redirect(w, r, "/login", http.StatusSeeOther)
 			} else {
@@ -111,6 +170,11 @@ func render(w http.ResponseWriter, r *http.Request, status int, name string, dat
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
 	w.Write(buf.Bytes())
+}
+
+// page renders a signed-in page inside the layout.
+func (s *server) page(w http.ResponseWriter, r *http.Request, status int, tmpl, title, nav string, data any) {
+	render(w, r, status, tmpl, page{Title: title, Nav: nav, User: userFrom(r.Context()), Data: data})
 }
 
 func loginForm(w http.ResponseWriter, r *http.Request, status int, msg string) {
@@ -162,8 +226,8 @@ func (s *server) loginSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *server) home(w http.ResponseWriter, r *http.Request) {
-	render(w, r, http.StatusOK, "home.html", userFrom(r.Context()))
+func (s *server) jobs(w http.ResponseWriter, r *http.Request) {
+	s.page(w, r, http.StatusOK, "jobs.html", "Jobs", "jobs", nil)
 }
 
 func (s *server) logout(w http.ResponseWriter, r *http.Request) {

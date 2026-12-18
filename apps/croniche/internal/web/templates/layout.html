@@ -1,0 +1,34 @@
+{{define "head"}}<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.}} - Croniche</title>
+<link rel="stylesheet" href="{{asset "app.css"}}">
+<script src="{{asset "app.js"}}" defer></script>
+{{end}}
+
+{{define "top"}}<!doctype html>
+<html lang="en">
+<head>
+{{template "head" .Title}}</head>
+<body>
+<header class="border-b">
+<nav class="mx-auto flex h-14 max-w-screen-xl items-center gap-6 px-4 md:px-8" aria-label="Main">
+<a href="/" class="font-semibold">Croniche</a>
+<a href="/" class="text-sm font-medium {{if eq .Nav "jobs"}}text-foreground{{else}}text-muted-foreground hover:text-foreground{{end}}"{{if eq .Nav "jobs"}} aria-current="page"{{end}}>Jobs</a>
+<a href="/variables" class="text-sm font-medium {{if eq .Nav "variables"}}text-foreground{{else}}text-muted-foreground hover:text-foreground{{end}}"{{if eq .Nav "variables"}} aria-current="page"{{end}}>Variables</a>
+<a href="/audit" class="text-sm font-medium {{if eq .Nav "audit"}}text-foreground{{else}}text-muted-foreground hover:text-foreground{{end}}"{{if eq .Nav "audit"}} aria-current="page"{{end}}>Audit</a>
+<a href="/settings" class="text-sm font-medium {{if eq .Nav "settings"}}text-foreground{{else}}text-muted-foreground hover:text-foreground{{end}}"{{if eq .Nav "settings"}} aria-current="page"{{end}}>Settings</a>
+<div class="ml-auto flex items-center gap-2 text-sm">
+<span class="text-muted-foreground">{{.User.Username}}</span>
+<form method="post" action="/logout">
+<button type="submit" class="inline-flex h-8 items-center justify-center gap-1.5 rounded-md px-3 text-sm font-medium whitespace-nowrap outline-none transition-all hover:bg-accent hover:text-accent-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50">{{template "icon-log-out"}}Sign out</button>
+</form>
+</div>
+</nav>
+</header>
+<main class="mx-auto max-w-screen-xl px-4 py-8 md:px-8">
+{{end}}
+
+{{define "bottom"}}</main>
+</body>
+</html>
+{{end}}

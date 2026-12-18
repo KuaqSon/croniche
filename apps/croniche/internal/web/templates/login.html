@@ -1,19 +1,27 @@
 <!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Sign in - Croniche</title>
-</head>
+{{template "head" "Sign in"}}</head>
 <body>
-<main>
-<h1>Croniche</h1>
-{{if .Error}}<p role="alert">{{.Error}}</p>{{end}}
-<form method="post" action="/login">
-<p><label for="username">Username</label> <input id="username" name="username" autocomplete="username" maxlength="64" required autofocus></p>
-<p><label for="password">Password</label> <input id="password" name="password" type="password" autocomplete="current-password" maxlength="1024" required></p>
-<p><button type="submit">Sign in</button></p>
+<main class="flex min-h-screen items-center justify-center px-4">
+<div class="grid w-full max-w-[350px] gap-6">
+<div class="grid gap-1.5">
+<h1 class="text-2xl font-semibold tracking-tight">Croniche</h1>
+<p class="text-sm text-muted-foreground">Sign in to manage your jobs.</p>
+</div>
+{{if .Error}}<p role="alert" class="text-sm text-destructive">{{.Error}}</p>{{end}}
+<form method="post" action="/login" class="grid gap-4">
+<div class="grid gap-2">
+<label for="username" class="text-sm font-medium leading-none">Username</label>
+<input id="username" name="username" autocomplete="username" maxlength="64" required autofocus class="h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-base shadow-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 md:text-sm dark:bg-input/30">
+</div>
+<div class="grid gap-2">
+<label for="password" class="text-sm font-medium leading-none">Password</label>
+<input id="password" name="password" type="password" autocomplete="current-password" maxlength="1024" required class="h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-base shadow-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 md:text-sm dark:bg-input/30">
+</div>
+<button type="submit" class="inline-flex h-9 w-full items-center justify-center gap-2 rounded-md bg-primary px-4 py-2 text-sm font-medium whitespace-nowrap text-primary-foreground outline-none transition-all hover:bg-primary/90 focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50">Sign in</button>
 </form>
+</div>
 </main>
 </body>
 </html>

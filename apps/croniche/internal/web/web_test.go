@@ -1,6 +1,7 @@
 package web
 
 import (
+	"bytes"
 	"io"
 	"log/slog"
 	"net/http"
@@ -21,7 +22,7 @@ import (
 const (
 	adminName = "admin"
 	adminPass = "correct horse battery"
-	wantCSP   = "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+	wantCSP   = "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'; font-src 'self'"
 )
 
 func TestMain(m *testing.M) {
@@ -90,12 +91,16 @@ func (e *env) do(method, path string, form url.Values, mods ...func(*http.Reques
 	}
 	w := httptest.NewRecorder()
 	e.h.ServeHTTP(w, r)
+	cache := "no-store"
+	if w.Code == 200 && strings.HasPrefix(path, "/static/") { // embedded files are immutable by URL hash
+		cache = "public, max-age=31536000, immutable"
+	}
 	for k, v := range map[string]string{
 		"Content-Security-Policy": wantCSP,
 		"X-Frame-Options":         "DENY",
 		"X-Content-Type-Options":  "nosniff",
 		"Referrer-Policy":         "same-origin",
-		"Cache-Control":           "no-store",
+		"Cache-Control":           cache,
 	} {
 		if got := w.Header().Get(k); got != v {
 			e.t.Errorf("%s %s (%d): %s = %q, want %q", method, path, w.Code, k, got, v)
@@ -189,7 +194,7 @@ func TestLoginFlow(t *testing.T) {
 	}
 
 	w = e.do("GET", "/", nil, withCookie(c.Value))
-	if w.Code != 200 || !strings.Contains(w.Body.String(), "Signed in as admin") || !strings.HasPrefix(w.Header().Get("Content-Type"), "text/html; charset=utf-8") {
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "<h1 class=\"text-3xl font-bold tracking-tight\">Jobs</h1>") || !strings.Contains(w.Body.String(), "admin") || !strings.HasPrefix(w.Header().Get("Content-Type"), "text/html; charset=utf-8") {
 		t.Fatalf("home: %d %s", w.Code, w.Body)
 	}
 	if w = e.do("GET", "/login", nil, withCookie(c.Value)); w.Code != 303 || location(w) != "/" {
@@ -259,6 +264,11 @@ func TestLoginBody(t *testing.T) {
 		if big.Code != 413 {
 			t.Fatalf("big body: %d", big.Code)
 		}
+	}
+	// The 400 page carries the security headers too (do checks them).
+	bad := func(r *http.Request) { r.Body = io.NopCloser(strings.NewReader("username=%zz")) }
+	if w := e.do("POST", "/login", url.Values{}, bad); w.Code != 400 {
+		t.Fatalf("malformed body via do: %d", w.Code)
 	}
 	// Credentials in the query string are ignored, and the failed attempts above were not counted.
 	w := e.do("POST", "/login?"+creds(adminName, adminPass).Encode(), nil)
@@ -342,5 +352,46 @@ func TestDatabaseErrorIsNotLoggedOut(t *testing.T) {
 	}
 	if w := e.do("POST", "/logout", nil, withCookie(token)); w.Code != 500 {
 		t.Errorf("POST /logout = %d", w.Code)
+	}
+}
+
+func TestLoginLogHasNoCredentials(t *testing.T) {
+	var buf bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
+	e := newEnv(t)
+	e.do("POST", "/login", creds("someone-else", "hunter2-wrong"))
+	e.do("POST", "/login", creds(adminName, adminPass))
+	if !strings.Contains(buf.String(), "login") {
+		t.Fatalf("expected login log lines, got %q", buf.String())
+	}
+	for _, secret := range []string{"someone-else", "hunter2-wrong", adminName, adminPass} {
+		if strings.Contains(buf.String(), secret) {
+			t.Errorf("log contains %q:\n%s", secret, buf.String())
+		}
+	}
+}
+
+func TestFormatters(t *testing.T) {
+	t0 := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	after := func(d time.Duration) *time.Time { e := t0.Add(d); return &e }
+	for _, c := range []struct {
+		got, want string
+	}{
+		{dur(t0, nil), "running"},
+		{dur(t0, after(850*time.Millisecond)), "850ms"},
+		{dur(t0, after(5*time.Second)), "5s"},
+		{dur(t0, after(65*time.Second)), "1m 5s"},
+		{dur(t0, after(2*time.Hour+3*time.Minute)), "2h 3m"},
+		{byteSize(12), "12 B"},
+		{byteSize(1024), "1.0 KiB"},
+		{byteSize(1<<20 + 1<<18), "1.2 MiB"},
+		{string(tsp(nil)), "\u2014"},
+		{string(ts(t0.In(time.FixedZone("x", 7*3600)))), `<time datetime="2026-01-02T03:04:05Z">2026-01-02 03:04 UTC</time>`},
+	} {
+		if c.got != c.want {
+			t.Errorf("got %q, want %q", c.got, c.want)
+		}
 	}
 }

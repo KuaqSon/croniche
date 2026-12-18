@@ -97,6 +97,7 @@ Run from `apps/croniche/`:
 - Serve: `./croniche serve -data <dir> -runner-socket <path> [-key <path>] [-port <n>]` (the key defaults to `<dir>/secret.key`; HTTP listens on `127.0.0.1:<port>`, default 8080, `0` lets the system choose and the `serving` log line shows the address)
 - Admin: `./croniche admin -data <dir> -username <name>` creates the login account, or resets its name and password and logs out every session; stop `serve` first. The password is typed twice on a terminal, or read as one line from stdin
 - Runner: `./croniche runner -socket <path>` creates a 0600 socket for development; without `-socket` it takes the socket systemd passes on fd 3
+- CSS (after changing templates or `internal/web/styles/app.css`): `go generate ./internal/web`; check it is current with `CRONICHE_CSS=1 go test -run CSSUpToDate ./internal/web/`
 - E2E (real binaries, about a minute): `CRONICHE_E2E=1 go test -run E2E -v .`
 - Isolation (needs Linux and root, so use Docker): `docker run --rm -v "$PWD":/src:ro -w /src -e CRONICHE_ISOLATION=1 golang:1.27 go test -run Isolation -v .`
 
