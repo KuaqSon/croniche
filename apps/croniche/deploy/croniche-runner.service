@@ -4,12 +4,15 @@
 # itself; whatever is left when the runner exits, or after TimeoutStopSec,
 # gets SIGKILL.
 # No MemoryMax: jobs live in this unit's cgroup, so a limit would count them.
+# OOMPolicy=continue: when the OOM killer kills one runaway job, keep the
+# runner and the other jobs (the default, stop, would kill them all).
 
 [Unit]
 Description=Croniche runner
 Requires=croniche-runner.socket
 
 [Service]
+OOMPolicy=continue
 User=deploy
 ExecStart=/usr/local/bin/croniche runner
 KillMode=mixed
