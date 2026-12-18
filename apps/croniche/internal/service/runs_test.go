@@ -345,6 +345,32 @@ func TestOpenRunLog(t *testing.T) {
 	}
 }
 
+func TestReadRunLogTail(t *testing.T) {
+	s := newTestService(t)
+	j := mustJob(t, s, "j")
+	out := "FIRST\n" + strings.Repeat("abcdefghi\n", 20) + "END\n"
+	withRunner(s, func(_ context.Context, _ runner.Request, w io.Writer) (runner.Result, error) {
+		io.WriteString(w, out)
+		return runner.Result{}, nil
+	})
+	id, _ := s.RunNow(ctx, actor, j.ID)
+	settle(s)
+	if log, trunc, err := s.ReadRunLogTail(ctx, id, 1000); err != nil || trunc || log != out {
+		t.Fatalf("whole: %q %v %v", log, trunc, err)
+	}
+	log, trunc, err := s.ReadRunLogTail(ctx, id, 25) // last 25 bytes, cut after the first newline
+	if err != nil || !trunc || log != "abcdefghi\nabcdefghi\nEND\n" {
+		t.Fatalf("tail: %q %v %v", log, trunc, err)
+	}
+	if _, _, err := s.ReadRunLogTail(ctx, 999, 10); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing run: %v", err)
+	}
+	os.Remove(filepath.Join(s.dir, "logs", "1", "1.log"))
+	if _, _, err := s.ReadRunLogTail(ctx, id, 10); !errors.Is(err, ErrLogGone) {
+		t.Fatalf("gone: %v", err)
+	}
+}
+
 func TestRecordMissed(t *testing.T) {
 	s := newTestService(t) // now = 03:04:05
 	j := mustJob(t, s, "j")

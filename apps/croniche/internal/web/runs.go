@@ -1,7 +1,6 @@
 package web
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -82,37 +81,6 @@ type runDetail struct {
 	Gone      bool
 }
 
-// readTail returns at most the last logTail bytes of a log, cut at a line start.
-func readTail(rd io.Reader) (text string, truncated bool, err error) {
-	if sk, ok := rd.(io.Seeker); ok {
-		size, err := sk.Seek(0, io.SeekEnd)
-		if err != nil {
-			return "", false, err
-		}
-		if truncated = size > logTail; truncated {
-			size -= logTail
-		} else {
-			size = 0
-		}
-		if _, err := sk.Seek(size, io.SeekStart); err != nil {
-			return "", false, err
-		}
-	}
-	b, err := io.ReadAll(rd)
-	if err != nil {
-		return "", false, err
-	}
-	if len(b) > logTail { // a reader that cannot seek
-		b, truncated = b[len(b)-logTail:], true
-	}
-	if truncated {
-		if i := bytes.IndexByte(b, '\n'); i >= 0 {
-			b = b[i+1:]
-		}
-	}
-	return string(b), truncated, nil
-}
-
 func (s *server) runDetail(w http.ResponseWriter, r *http.Request) {
 	id, ok := formID(r, "id")
 	if !ok {
@@ -138,19 +106,16 @@ func (s *server) runDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d := runDetail{Run: run, JobName: j.Name}
-	rd, err := s.svc.OpenRunLog(r.Context(), id)
+	d.Log, d.Truncated, err = s.svc.ReadRunLogTail(r.Context(), id, logTail)
 	switch {
 	case errors.Is(err, service.ErrLogGone):
 		d.Gone = true
-	case err != nil:
-		fail(w, r, "open run log", err)
+	case errors.Is(err, service.ErrNotFound): // deleted since GetRun
+		notFound(w)
 		return
-	default:
-		defer rd.Close()
-		if d.Log, d.Truncated, err = readTail(rd); err != nil {
-			fail(w, r, "read run log", err)
-			return
-		}
+	case err != nil:
+		fail(w, r, "read run log", err)
+		return
 	}
 	render(w, r, http.StatusOK, "run.html", page{Title: "Run " + strconv.FormatInt(id, 10), Nav: "jobs",
 		User: userFrom(r.Context()), Data: d, Refresh: run.Status == "running"})

@@ -1,4 +1,5 @@
-// Package web is the HTTP front end. Every path except /login needs a session.
+// Package web is the HTTP front end. Every path except /login, the static
+// files and /mcp needs a session.
 package web
 
 import (
@@ -13,6 +14,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/KuaqSon/croniche/apps/croniche/internal/mcpserver"
 	"github.com/KuaqSon/croniche/apps/croniche/internal/service"
 )
 
@@ -138,6 +140,7 @@ func New(svc *service.Service, now func() time.Time) http.Handler {
 	mux.HandleFunc("GET /schedule/preview", s.schedulePreview)
 	mux.HandleFunc("GET /static/", serveStatic)
 	mux.HandleFunc("POST /logout", s.logout)
+	mux.Handle("/mcp", mcpserver.New(svc, now)) // the SDK answers 405 to anything but POST
 	return securityHeaders(http.NewCrossOriginProtection().Handler(s.guard(mux)))
 }
 
@@ -163,9 +166,14 @@ func fail(w http.ResponseWriter, r *http.Request, what string, err error) {
 
 // guard runs before the mux and decides on the exact request path, so a path
 // the mux would clean or redirect, or one that does not exist, still needs a
-// session. Only /login and the exact static files are open.
+// session. Only /login and the exact static files are open, and /mcp, which
+// checks its own Bearer token instead of the cookie.
 func (s *server) guard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/mcp" {
+			next.ServeHTTP(w, r)
+			return
+		}
 		var u service.User
 		if c, err := r.Cookie(cookieName); err == nil {
 			switch u, err = s.svc.Authenticate(r.Context(), c.Value); {

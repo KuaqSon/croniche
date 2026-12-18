@@ -1,7 +1,9 @@
 package service
 
 import (
+	"bytes"
 	"errors"
+	"log/slog"
 	"regexp"
 	"strings"
 	"sync/atomic"
@@ -123,5 +125,37 @@ func TestScopeAllows(t *testing.T) {
 		if got := ScopeAllows(c.have, c.need); got != c.want {
 			t.Errorf("ScopeAllows(%s,%s) = %v", c.have, c.need, got)
 		}
+	}
+}
+
+// VerifyToken skips the write while the last use is recent, and a failed
+// write is logged but does not refuse the token.
+func TestVerifyTokenLastUsedWrite(t *testing.T) {
+	var buf bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
+	s := newTestService(t)
+	var clk atomic.Int64
+	base := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	s.now = func() time.Time { return base.Add(time.Duration(clk.Load())) }
+	tok, secret, _ := s.CreateToken(ctx, actor, "a", "read")
+	if _, err := s.VerifyToken(ctx, secret); err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, s, `CREATE TRIGGER no_use BEFORE UPDATE OF last_used_at ON api_tokens BEGIN SELECT RAISE(ABORT, 'refused'); END`)
+	clk.Store(int64(30 * time.Second))
+	if got, err := s.VerifyToken(ctx, secret); err != nil || got.ID != tok.ID {
+		t.Fatalf("within the window: %+v %v", got, err)
+	}
+	if buf.Len() != 0 {
+		t.Fatalf("an UPDATE ran within the window: %s", buf.String())
+	}
+	clk.Store(int64(2 * time.Minute))
+	if got, err := s.VerifyToken(ctx, secret); err != nil || got.ID != tok.ID {
+		t.Fatalf("failed write refused the token: %+v %v", got, err)
+	}
+	if !strings.Contains(buf.String(), "refused") || strings.Contains(buf.String(), secret) {
+		t.Fatalf("log: %s", buf.String())
 	}
 }

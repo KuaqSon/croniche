@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -570,4 +571,40 @@ func (s *Service) OpenRunLog(ctx context.Context, runID int64) (io.ReadCloser, e
 		return nil, fmt.Errorf("open run log: %w", err)
 	}
 	return f, nil
+}
+
+// ReadRunLogTail returns at most the last maxBytes bytes of a run's log, starting
+// at a line when it is cut. Errors are those of OpenRunLog.
+func (s *Service) ReadRunLogTail(ctx context.Context, runID int64, maxBytes int) (log string, truncated bool, err error) {
+	rd, err := s.OpenRunLog(ctx, runID)
+	if err != nil {
+		return "", false, err
+	}
+	defer rd.Close()
+	limit := int64(maxBytes)
+	src := io.Reader(rd)
+	if sk, ok := rd.(io.Seeker); ok {
+		size, err := sk.Seek(0, io.SeekEnd)
+		if err != nil {
+			return "", false, err
+		}
+		truncated = size > limit
+		if _, err := sk.Seek(max(size-limit, 0), io.SeekStart); err != nil {
+			return "", false, err
+		}
+		src = io.LimitReader(rd, limit) // a running job may still be writing
+	}
+	b, err := io.ReadAll(src)
+	if err != nil {
+		return "", false, err
+	}
+	if int64(len(b)) > limit { // a reader that cannot seek
+		b, truncated = b[int64(len(b))-limit:], true
+	}
+	if truncated {
+		if i := bytes.IndexByte(b, '\n'); i >= 0 {
+			b = b[i+1:]
+		}
+	}
+	return string(b), truncated, nil
 }

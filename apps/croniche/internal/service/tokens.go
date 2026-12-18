@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -128,7 +129,8 @@ func (s *Service) RevokeToken(ctx context.Context, a Actor, id int64) error {
 }
 
 // VerifyToken returns the live token for secret, or ErrNoSession. It records
-// the use at most once a minute.
+// the use at most once a minute; failing to record it is logged, not fatal,
+// because the token itself was verified.
 func (s *Service) VerifyToken(ctx context.Context, secret string) (Token, error) {
 	t, err := scanToken(s.db.QueryRowContext(ctx, `SELECT `+tokenCols+` FROM api_tokens WHERE token_hash=? AND revoked_at IS NULL`, tokenHash(secret)))
 	if errors.Is(err, sql.ErrNoRows) {
@@ -138,7 +140,14 @@ func (s *Service) VerifyToken(ctx context.Context, secret string) (Token, error)
 		return Token{}, err
 	}
 	now := s.now()
-	_, err = s.db.ExecContext(ctx, `UPDATE api_tokens SET last_used_at=? WHERE id=? AND (last_used_at IS NULL OR last_used_at<=?)`,
-		ms(now), t.ID, ms(now.Add(-lastUsedEvery)))
-	return t, err
+	cutoff := now.Add(-lastUsedEvery)
+	if t.LastUsedAt != nil && t.LastUsedAt.After(cutoff) {
+		return t, nil
+	}
+	// the WHERE repeats the check for concurrent requests
+	if _, err := s.db.ExecContext(ctx, `UPDATE api_tokens SET last_used_at=? WHERE id=? AND (last_used_at IS NULL OR last_used_at<=?)`,
+		ms(now), t.ID, ms(cutoff)); err != nil {
+		slog.Error("record token use", "token", t.ID, "err", err)
+	}
+	return t, nil
 }

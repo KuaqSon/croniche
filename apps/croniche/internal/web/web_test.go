@@ -169,13 +169,13 @@ func TestRequiresLogin(t *testing.T) {
 		}},
 	}
 	for name, mods := range cookies {
-		for _, p := range []string{"/", "/nope", "/login/x", "//login", "/login/..", "/./", "//"} {
+		for _, p := range []string{"/", "/nope", "/login/x", "//login", "/login/..", "/./", "//", "/mcp/", "/mcp/x", "/MCP", "//mcp"} {
 			w := e.do("GET", p, nil, mods...)
 			if w.Code != 303 || location(w) != "/login" {
 				t.Errorf("%s: GET %s = %d %q", name, p, w.Code, location(w))
 			}
 		}
-		for _, c := range []struct{ m, p string }{{"POST", "/"}, {"POST", "/logout"}, {"DELETE", "/x"}, {"POST", "/login/x"}} {
+		for _, c := range []struct{ m, p string }{{"POST", "/"}, {"POST", "/logout"}, {"DELETE", "/x"}, {"POST", "/login/x"}, {"POST", "/mcp/"}, {"POST", "/mcp/.."}} {
 			if w := e.do(c.m, c.p, nil, mods...); w.Code != 401 {
 				t.Errorf("%s: %s %s = %d", name, c.m, c.p, w.Code)
 			}
