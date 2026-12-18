@@ -193,7 +193,7 @@ func TestChangePasswordBusy(t *testing.T) {
 func TestChangePasswordRateLimited(t *testing.T) {
 	e := newEnv(t)
 	c := withCookie(e.login())
-	for i := range maxFailures {
+	for i := range 5 {
 		if w := e.do("POST", "/settings/password", pwForm("wrong", "a brand new passphrase", "a brand new passphrase"), c); w.Code != 422 {
 			t.Fatalf("attempt %d: %d", i, w.Code)
 		}

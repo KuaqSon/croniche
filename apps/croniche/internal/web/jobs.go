@@ -113,9 +113,14 @@ type jobList struct {
 
 const maxSearchRunes = 100
 
-// listFilter reads ?tag= and ?q=; q is trimmed and capped.
+// listFilter reads ?tag= and ?q=. The tag is lower-cased and dropped when it
+// is not a valid tag; q is trimmed and capped.
 func listFilter(r *http.Request) (tag, q string) {
-	tag, q = strings.TrimSpace(r.FormValue("tag")), strings.TrimSpace(r.FormValue("q"))
+	tag, ok := service.NormalizeTag(strings.TrimSpace(r.FormValue("tag")))
+	if !ok {
+		tag = ""
+	}
+	q = strings.TrimSpace(r.FormValue("q"))
 	if rs := []rune(q); len(rs) > maxSearchRunes {
 		q = strings.TrimSpace(string(rs[:maxSearchRunes]))
 	}

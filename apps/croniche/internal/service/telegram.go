@@ -176,18 +176,60 @@ func (s *Service) sendTelegram(ctx context.Context, chat, token, text string) er
 	return nil
 }
 
-// alert sends a message for a run that ended failed, timeout or interrupted and
-// will not be retried; the caller decides that. It must hold a wg count, so the Add below cannot race with Shutdown's Wait.
-func (s *Service) alert(runID int64) {
+// flushTimeout is how long shutdown leaves a message being sent to finish.
+const flushTimeout = 3 * time.Second
+
+// sendAsync sends a message in the background, giving up after 10 s, or
+// flushTimeout once shutdown starts. The caller must hold a wg count, so the
+// Add below cannot race with Shutdown's Wait. Failures are only logged.
+func (s *Service) sendAsync(logMsg, idKey string, id int64, send func(context.Context) error) {
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
-		ctx, cancel := context.WithTimeout(s.runCtx, 10*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		if err := s.sendAlert(ctx, runID); err != nil && s.runCtx.Err() == nil {
-			slog.Error("send telegram alert", "run", runID, "err", err)
+		stop := context.AfterFunc(s.runCtx, func() {
+			t := time.NewTimer(flushTimeout)
+			defer t.Stop()
+			select {
+			case <-t.C:
+				cancel()
+			case <-ctx.Done():
+			}
+		})
+		defer stop()
+		if err := send(ctx); err != nil {
+			slog.Error(logMsg, idKey, id, "err", err)
 		}
 	}()
+}
+
+// alert sends a message for a run that ended failed, timeout or interrupted and
+// will not be retried; the caller decides that and holds a wg count.
+func (s *Service) alert(runID int64) {
+	s.sendAsync("send telegram alert", "run", runID, func(ctx context.Context) error { return s.sendAlert(ctx, runID) })
+}
+
+// notifyChange tells the Telegram chat, when one is configured, about change
+// id in the background; during shutdown it sends nothing.
+func (s *Service) notifyChange(id int64, text string) {
+	s.runMu.Lock()
+	closing := s.closing
+	if !closing {
+		s.wg.Add(1) // held until sendAsync has made its own count
+	}
+	s.runMu.Unlock()
+	if closing {
+		return
+	}
+	defer s.wg.Done()
+	s.sendAsync("send telegram change notice", "change", id, func(ctx context.Context) error {
+		chat, token, ok, err := s.telegramConfig(ctx)
+		if err != nil || !ok {
+			return err
+		}
+		return s.sendTelegram(ctx, chat, token, text)
+	})
 }
 
 func (s *Service) sendAlert(ctx context.Context, runID int64) error {

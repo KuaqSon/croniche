@@ -363,6 +363,44 @@ func TestHTTPServerErrorsAreLogged(t *testing.T) {
 	}
 }
 
+// A handler still running when the shutdown timeout ends must finish before
+// stop returns, because serve closes the database right after.
+func TestShutdownClosesHandlersBeforeDB(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan struct{})
+	dbErr := make(chan error, 1)
+	srv := newHTTPServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		close(started)
+		time.Sleep(300 * time.Millisecond) // a slow handler that ignores its context
+		_, err := st.DB.Exec(`SELECT 1`)
+		dbErr <- err
+	}))
+	go srv.Serve(ln)
+	go func() {
+		if resp, err := http.Get("http://" + ln.Addr().String() + "/"); err == nil {
+			resp.Body.Close()
+		}
+	}()
+	<-started
+	srv.stop(50 * time.Millisecond)
+	st.Close()
+	select {
+	case err := <-dbErr:
+		if err != nil {
+			t.Fatalf("handler hit the closed database: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("handler never finished")
+	}
+}
+
 func TestOpenBoxRefusesNewKeyWithTelegramToken(t *testing.T) {
 	key := filepath.Join(t.TempDir(), "secret.key")
 	st, err := store.Open(shortDir(t))

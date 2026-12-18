@@ -3,8 +3,10 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -66,7 +68,7 @@ func TestProposeDoesNotTouchJob(t *testing.T) {
 	}
 }
 
-func TestProposeUpdateRejectsStaleBase(t *testing.T) {
+func TestProposeStaleBaseMessage(t *testing.T) {
 	s := newTestService(t)
 	agent := agentActor(t, s)
 	j := mustJob(t, s, "j")
@@ -78,11 +80,63 @@ func TestProposeUpdateRejectsStaleBase(t *testing.T) {
 	}
 	in := j.JobInput
 	in.Command = "echo agent"
-	if _, err := s.ProposeUpdate(ctx, agent, j.ID, j.UpdatedAt, in); !errors.Is(err, ErrChangeStale) {
-		t.Fatalf("err = %v, want ErrChangeStale", err)
+	_, err := s.ProposeUpdate(ctx, agent, j.ID, j.UpdatedAt, in)
+	if !errors.Is(err, ErrBaseStale) || err.Error() != "job changed since you read it; call get_job and propose again" {
+		t.Fatalf("err = %v, want ErrBaseStale", err)
 	}
 	if n := changeRows(t, s); n != 0 {
 		t.Fatalf("rows = %d", n)
+	}
+}
+
+func TestProposeSendsTelegram(t *testing.T) {
+	s := newTestService(t)
+	f := newFakeTelegram(t, s)
+	agent := agentActor(t, s) // named "agent"
+	j := mustJob(t, s, "nightly backup")
+	// unconfigured: nothing is sent
+	if _, err := s.ProposeDelete(ctx, agent, j.ID); err != nil {
+		t.Fatal(err)
+	}
+	settle(s)
+	if c := f.all(); len(c) != 0 {
+		t.Fatalf("unconfigured calls = %+v", c)
+	}
+	configureTelegram(t, s)
+	in := goodJob("new job")
+	in.Command = "echo SECRETCMD"
+	in.Env = map[string]string{"SECRETKEY": "SECRETVAL"}
+	created, err := s.ProposeCreate(ctx, agent, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	up := j.JobInput
+	up.Name = "renamed backup"
+	up.Command = "echo SECRETCMD"
+	updated, err := s.ProposeUpdate(ctx, agent, j.ID, j.UpdatedAt, up)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deleted, err := s.ProposeDelete(ctx, agent, j.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settle(s)
+	want := map[string]bool{
+		fmt.Sprintf(`Croniche: agent "agent" proposed to create job "new job" (change #%d). Review it in Approvals.`, created.ID):        true,
+		fmt.Sprintf(`Croniche: agent "agent" proposed to update job "nightly backup" (change #%d). Review it in Approvals.`, updated.ID): true,
+		fmt.Sprintf(`Croniche: agent "agent" proposed to delete job "nightly backup" (change #%d). Review it in Approvals.`, deleted.ID): true,
+	}
+	c := f.all()
+	if len(c) != 3 {
+		t.Fatalf("calls = %+v", c)
+	}
+	for _, call := range c {
+		txt := call.form.Get("text")
+		if !want[txt] || strings.Contains(txt, "SECRET") || strings.Contains(txt, "http") {
+			t.Errorf("unexpected text %q", txt)
+		}
+		delete(want, txt)
 	}
 }
 

@@ -4,71 +4,12 @@ import (
 	"bytes"
 	"log/slog"
 	"net/http"
-	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 )
-
-func TestClientIP(t *testing.T) {
-	cases := []struct {
-		name, remote string
-		xff          []string
-		want         string
-	}{
-		{"loopback uses last value", "127.0.0.1:5", []string{"1.1.1.1, 2.2.2.2"}, "2.2.2.2"},
-		{"loopback uses last line", "127.0.0.1:5", []string{"1.1.1.1", "3.3.3.3, 2.2.2.2"}, "2.2.2.2"},
-		{"ipv6 loopback", "[::1]:5", []string{"2.2.2.2"}, "2.2.2.2"},
-		{"mapped loopback", "[::ffff:127.0.0.1]:5", []string{"2.2.2.2"}, "2.2.2.2"},
-		{"remote is not loopback", "9.9.9.9:5", []string{"2.2.2.2"}, "9.9.9.9"},
-		{"empty header", "127.0.0.1:5", []string{""}, "127.0.0.1"},
-		{"empty last line", "127.0.0.1:5", []string{"2.2.2.2", ""}, "127.0.0.1"},
-		{"broken header", "127.0.0.1:5", []string{"1.1.1.1, nonsense"}, "127.0.0.1"},
-		{"no header", "127.0.0.1:5", nil, "127.0.0.1"},
-		{"mapped value", "127.0.0.1:5", []string{"::ffff:2.2.2.2"}, "2.2.2.2"},
-		{"zone dropped", "127.0.0.1:5", []string{"fe80::1%eth0"}, "fe80::1"},
-		{"mapped remote", "[::ffff:9.9.9.9]:5", nil, "9.9.9.9"},
-	}
-	for _, c := range cases {
-		r := &http.Request{RemoteAddr: c.remote, Header: http.Header{}}
-		for _, v := range c.xff {
-			r.Header.Add("X-Forwarded-For", v)
-		}
-		if got := clientIP(r); got != netip.MustParseAddr(c.want) {
-			t.Errorf("%s: got %v, want %s", c.name, got, c.want)
-		}
-	}
-}
-
-func TestLimiter(t *testing.T) {
-	clk := &clock{t: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)}
-	l := newLimiter(clk.Now)
-	ip := netip.MustParseAddr("1.1.1.1")
-	for i := 0; i < 5; i++ {
-		if _, ok := l.take(ip); !ok {
-			t.Fatalf("attempt %d refused", i+1)
-		}
-	}
-	l.giveBack(ip)
-	if _, ok := l.take(ip); !ok {
-		t.Error("attempt refused after giveBack")
-	}
-	clk.Add(time.Minute)
-	if wait, ok := l.take(ip); ok || wait != 14*time.Minute {
-		t.Errorf("sixth attempt: %v %v", wait, ok)
-	}
-	// Many expired entries are dropped.
-	for i := 0; i < 1100; i++ {
-		l.take(netip.AddrFrom4([4]byte{10, 0, byte(i >> 8), byte(i)}))
-	}
-	clk.Add(time.Hour)
-	l.take(ip)
-	if n := len(l.m); n != 1 {
-		t.Errorf("%d entries left", n)
-	}
-}
 
 func TestRateLimit(t *testing.T) {
 	e := newEnv(t)

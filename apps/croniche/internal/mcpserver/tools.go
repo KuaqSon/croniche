@@ -33,7 +33,7 @@ func shown(ctx context.Context, tool string, err error) error {
 	case err == nil, errors.As(err, &te), errors.As(err, &ve),
 		errors.Is(err, service.ErrNotFound), errors.Is(err, service.ErrJobRunning),
 		errors.Is(err, service.ErrShuttingDown), errors.Is(err, service.ErrLogGone),
-		errors.Is(err, service.ErrChangeStale), errors.Is(err, service.ErrChangeClosed),
+		errors.Is(err, service.ErrChangeStale), errors.Is(err, service.ErrChangeClosed), errors.Is(err, service.ErrBaseStale),
 		errors.Is(err, service.ErrRunFinished):
 		return err
 	}
@@ -193,8 +193,12 @@ func (d *deps) listJobs(ctx context.Context, _ service.Actor, in listJobsIn) (li
 	if rs := []rune(query); len(rs) > 100 {
 		query = string(rs[:100])
 	}
+	tag, ok := service.NormalizeTag(strings.TrimSpace(in.Tag))
+	if tag != "" && !ok {
+		return listJobsOut{}, &service.ValidationError{Field: "tag", Message: "must be 1 to 32 characters from a-z, 0-9, dot, underscore and dash"}
+	}
 	// ponytail: pages in memory over the filtered jobs; SQL paging when job counts reach thousands
-	all, err := d.svc.ListJobs(ctx, service.JobFilter{Tag: strings.ToLower(strings.TrimSpace(in.Tag)), Query: query, Enabled: in.Enabled}, 0, 0)
+	all, err := d.svc.ListJobs(ctx, service.JobFilter{Tag: tag, Query: query, Enabled: in.Enabled}, 0, 0)
 	if err != nil {
 		return listJobsOut{}, err
 	}

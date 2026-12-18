@@ -64,15 +64,41 @@ func openBox(db *sql.DB, keyPath string) (*secret.Box, error) {
 	return box, err
 }
 
-func newHTTPServer(h http.Handler) *http.Server {
-	return &http.Server{
-		Handler:           h,
+// httpServer is the site's server. Every handler holds handlers for reading
+// while it runs, so stop can wait for them: http.Server.Close does not.
+type httpServer struct {
+	*http.Server
+	handlers sync.RWMutex
+}
+
+func newHTTPServer(h http.Handler) *httpServer {
+	s := &httpServer{}
+	s.Server = &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			s.handlers.RLock()
+			defer s.handlers.RUnlock()
+			h.ServeHTTP(w, r)
+		}),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      60 * time.Second,
 		IdleTimeout:       120 * time.Second,
 		ErrorLog:          slog.NewLogLogger(slog.Default().Handler(), slog.LevelWarn), // handler panics and accept errors
 	}
+	return s
+}
+
+// stop lets requests finish for up to timeout, then closes every connection,
+// which cancels the requests still running, and returns once their handlers
+// have returned, so none meets the database closed after it. A handler that
+// starts later waits until the process exits.
+func (s *httpServer) stop(timeout time.Duration) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	if err := s.Shutdown(ctx); err != nil {
+		s.Close()
+	}
+	s.handlers.Lock()
 }
 
 // startupErr reports a failed startup step, unless a stop signal cancelled it:
@@ -164,11 +190,7 @@ func serve(ctx context.Context, c serveConfig) error {
 		}
 	}
 	slog.Info("shutting down")
-	shutCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
-	if err := srv.Shutdown(shutCtx); err != nil {
-		srv.Close()
-	}
-	cancel()
+	srv.stop(shutdownTimeout)
 	sched.Stop()
 	svc.Shutdown()
 	stopClean()

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/KuaqSon/croniche/apps/croniche/internal/runner"
 )
@@ -281,4 +282,35 @@ func TestAlertOnFailure(t *testing.T) {
 			t.Fatalf("calls = %+v", c)
 		}
 	})
+}
+
+// An alert still being sent when shutdown starts is finished, not cut off.
+func TestShutdownFlushesTelegram(t *testing.T) {
+	s := newTestService(t)
+	arrived, delivered := make(chan struct{}), make(chan struct{}, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(arrived)
+		select {
+		case <-time.After(time.Second): // a slow Bot API
+			delivered <- struct{}{}
+		case <-r.Context().Done():
+		}
+	}))
+	t.Cleanup(srv.Close)
+	s.telegramAPI = srv.URL
+	configureTelegram(t, s)
+	j := mustJob(t, s, "j")
+	withRunner(s, func(context.Context, runner.Request, io.Writer) (runner.Result, error) {
+		return runner.Result{ExitCode: 1}, nil
+	})
+	if _, err := s.RunNow(ctx, actor, j.ID); err != nil {
+		t.Fatal(err)
+	}
+	<-arrived
+	s.Shutdown()
+	select {
+	case <-delivered:
+	default:
+		t.Fatal("alert cut off by shutdown")
+	}
 }

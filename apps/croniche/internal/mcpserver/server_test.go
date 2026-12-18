@@ -318,6 +318,9 @@ func TestMCPReadTools(t *testing.T) {
 	if len(list.Jobs) != 1 || list.Jobs[0].Name != "idle" {
 		t.Errorf("enabled=false: %+v", list)
 	}
+	if res := call(t, cs, "list_jobs", map[string]any{"tag": "prod backup"}, nil); !strings.HasPrefix(errText(res), "tag: ") {
+		t.Errorf("invalid tag: %q", errText(res))
+	}
 	call(t, cs, "list_jobs", map[string]any{"page": 2}, &list)
 	if len(list.Jobs) != 0 {
 		t.Errorf("page 2: %+v", list)
@@ -470,6 +473,44 @@ func TestMCPRateLimit(t *testing.T) {
 		if i == 3 && errText(res) != "rate limit exceeded, retry in 60s" {
 			t.Fatalf("4th run: %q", errText(res))
 		}
+	}
+}
+
+// Wrong tokens count per client address, with the login form: the sixth gets
+// 429 before any lookup, so even a valid token from there is refused.
+func TestMCPBadTokenRateLimited(t *testing.T) {
+	e := newEnv(t, nil)
+	_, sec := e.token("read")
+	from := func(ip string) func(*http.Request) {
+		return func(r *http.Request) { r.Header.Set("X-Forwarded-For", ip) }
+	}
+	bad := "cnch_" + strings.Repeat("B", 43)
+	for i := range 5 {
+		if resp, body := e.post(bad, listTools, from("198.51.100.7")); resp.StatusCode != 401 {
+			t.Fatalf("bad token %d: %d %s", i+1, resp.StatusCode, body)
+		}
+	}
+	resp, _ := e.post(bad, listTools, from("198.51.100.7"))
+	if resp.StatusCode != 429 || resp.Header.Get("Retry-After") != "900" {
+		t.Fatalf("6th bad token: %d %q", resp.StatusCode, resp.Header.Get("Retry-After"))
+	}
+	if resp, _ := e.post(sec, listTools, from("198.51.100.7")); resp.StatusCode != 429 {
+		t.Errorf("valid token from the blocked address: %d", resp.StatusCode)
+	}
+	if resp, body := e.post(sec, listTools, from("198.51.100.8")); resp.StatusCode != 200 || !strings.Contains(body, "list_jobs") {
+		t.Errorf("valid token from another address: %d %s", resp.StatusCode, body)
+	}
+	form := url.Values{"username": {"admin"}, "password": {"correct horse battery"}}
+	lr, _ := http.NewRequest("POST", e.url+"/login", strings.NewReader(form.Encode()))
+	lr.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	from("198.51.100.7")(lr)
+	login, err := http.DefaultTransport.RoundTrip(lr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	login.Body.Close()
+	if login.StatusCode != 429 {
+		t.Errorf("login from the blocked address: %d", login.StatusCode)
 	}
 }
 

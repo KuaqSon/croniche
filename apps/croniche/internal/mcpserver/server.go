@@ -14,6 +14,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/KuaqSon/croniche/apps/croniche/internal/iplimit"
 	"github.com/KuaqSon/croniche/apps/croniche/internal/service"
 )
 
@@ -22,14 +23,16 @@ type deps struct {
 	svc *service.Service
 	now func() time.Time
 	lim *limits
+	ips *iplimit.Limiter // failed token checks per client address, shared with the login form
 }
 
-// New returns the /mcp handler. now may be nil, meaning time.Now.
-func New(svc *service.Service, now func() time.Time) http.Handler {
+// New returns the /mcp handler. now may be nil, meaning time.Now. ips counts
+// wrong tokens per client address.
+func New(svc *service.Service, now func() time.Time, ips *iplimit.Limiter) http.Handler {
 	if now == nil {
 		now = time.Now
 	}
-	d := &deps{svc: svc, now: now, lim: newLimits()}
+	d := &deps{svc: svc, now: now, lim: newLimits(), ips: ips}
 	servers := map[string]*mcp.Server{}
 	for _, scope := range []string{"read", "operate", "write"} {
 		srv := mcp.NewServer(&mcp.Implementation{Name: "croniche", Version: "1"}, nil)
@@ -47,7 +50,20 @@ func New(svc *service.Service, now func() time.Time) http.Handler {
 		DisableLocalhostProtection: true,
 	})
 	verify := auth.RequireBearerToken(d.verify, &auth.RequireBearerTokenOptions{AllowMissingExpiration: true})
-	return challenge(verify(d.limitRequests(h)))
+	return challenge(d.limitBadTokens(verify(d.limitRequests(h))))
+}
+
+// limitBadTokens answers 429, without looking the token up, once the client's
+// address has used up its failed checks; verify counts each wrong token.
+func (d *deps) limitBadTokens(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if wait, ok := d.ips.Blocked(iplimit.ClientIP(r)); !ok {
+			w.Header().Set("Retry-After", strconv.FormatInt(seconds(wait), 10))
+			http.Error(w, http.StatusText(http.StatusTooManyRequests), http.StatusTooManyRequests)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // challenge answers a request without a Bearer token itself, because the SDK
@@ -66,10 +82,11 @@ func challenge(next http.Handler) http.Handler {
 
 // verify checks a token. Its errors become the response body, so they never
 // carry the token or database details.
-func (d *deps) verify(ctx context.Context, token string, _ *http.Request) (*auth.TokenInfo, error) {
+func (d *deps) verify(ctx context.Context, token string, r *http.Request) (*auth.TokenInfo, error) {
 	t, err := d.svc.VerifyToken(ctx, token)
 	switch {
 	case errors.Is(err, service.ErrNoSession):
+		d.ips.Take(iplimit.ClientIP(r))
 		return nil, auth.ErrInvalidToken
 	case err != nil:
 		if ctx.Err() == nil {

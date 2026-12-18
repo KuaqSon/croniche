@@ -109,7 +109,8 @@ func (s *Service) ListTokens(ctx context.Context) ([]Token, error) {
 	return out, rows.Err()
 }
 
-// RevokeToken disables a token for good. Revoking a revoked token does nothing.
+// RevokeToken disables a token for good and rejects its pending changes.
+// Revoking a revoked token does nothing.
 func (s *Service) RevokeToken(ctx context.Context, a Actor, id int64) error {
 	return s.inTx(ctx, func(tx *sql.Tx) error {
 		var name, scope string
@@ -121,10 +122,37 @@ func (s *Service) RevokeToken(ctx context.Context, a Actor, id int64) error {
 		if err != nil || revoked.Valid {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE api_tokens SET revoked_at=? WHERE id=?`, ms(s.now()), id); err != nil {
+		now := ms(s.now())
+		if _, err := tx.ExecContext(ctx, `UPDATE api_tokens SET revoked_at=? WHERE id=?`, now, id); err != nil {
 			return err
 		}
-		return s.audit(tx, a, "token.revoke", tokenTarget(id), map[string]any{"id": id, "name": name, "scope": scope}, nil)
+		if err := s.audit(tx, a, "token.revoke", tokenTarget(id), map[string]any{"id": id, "name": name, "scope": scope}, nil); err != nil {
+			return err
+		}
+		rows, err := tx.QueryContext(ctx, `UPDATE pending_changes SET status='rejected',reason='token revoked',reviewed_at=?
+			WHERE proposed_by_token=? AND status='pending' RETURNING id`, now, id)
+		if err != nil {
+			return err
+		}
+		var changes []int64
+		for rows.Next() {
+			var c int64
+			if err := rows.Scan(&c); err != nil {
+				rows.Close()
+				return err
+			}
+			changes = append(changes, c)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		for _, c := range changes {
+			if err := s.audit(tx, a, "change.reject", changeTarget(c), nil, map[string]any{"reason": "token revoked"}); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }
 

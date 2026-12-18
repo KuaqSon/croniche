@@ -1,9 +1,12 @@
 package mcpserver
 
 import (
+	"context"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/KuaqSon/croniche/apps/croniche/internal/service"
 )
 
 // A call that reaches a tool without a verified token of enough scope is
@@ -25,5 +28,12 @@ func TestToolChecksScope(t *testing.T) {
 		if err != nil || !res.IsError || res.Content[0].(*mcp.TextContent).Text != "insufficient scope" {
 			t.Errorf("%s: %+v %v", name, res, err)
 		}
+	}
+}
+
+// The agent is told how to recover when its proposal was built on an old read.
+func TestShownStaleBase(t *testing.T) {
+	if err := shown(context.Background(), "update_job", service.ErrBaseStale); err != service.ErrBaseStale {
+		t.Fatalf("shown = %v", err)
 	}
 }

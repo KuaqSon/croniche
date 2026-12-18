@@ -375,6 +375,15 @@ func TestJobsPageFilters(t *testing.T) {
 	if !strings.Contains(body, "alpha") || strings.Contains(body, "beta") || strings.Contains(body, "gamma") || !strings.Contains(body, "Clear") {
 		t.Errorf("tag filter: %s", body)
 	}
+	// the tag ignores case like the tags themselves; one that is not a tag name is ignored
+	body = e.do("GET", "/?tag=PROD", nil, c).Body.String()
+	if !strings.Contains(body, "alpha") || strings.Contains(body, "beta") {
+		t.Errorf("upper-case tag filter: %s", body)
+	}
+	body = e.do("GET", "/?tag=prod+backup", nil, c).Body.String()
+	if !strings.Contains(body, "alpha") || !strings.Contains(body, "beta") || !strings.Contains(body, "gamma") || strings.Contains(body, "Clear") {
+		t.Errorf("invalid tag filter: %s", body)
+	}
 	body = e.do("GET", "/?q=GAMM", nil, c).Body.String()
 	if !strings.Contains(body, "gamma") || strings.Contains(body, "alpha") {
 		t.Errorf("search: %s", body)

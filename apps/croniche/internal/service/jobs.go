@@ -41,6 +41,15 @@ const (
 
 var tagName = regexp.MustCompile(`^[a-z0-9._-]+$`)
 
+// tagMsg is how every tag must look.
+const tagMsg = "must each be 1 to 32 characters from a-z, 0-9, dot, underscore and dash"
+
+// NormalizeTag lower-cases t and reports whether it is a valid tag.
+func NormalizeTag(t string) (string, bool) {
+	t = strings.ToLower(t)
+	return t, len(t) <= maxTagLen && tagName.MatchString(t)
+}
+
 var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 // JobInput's JSON form is what a pending change stores as its payload.
@@ -138,9 +147,9 @@ func normalizeJob(in *JobInput) error {
 	}
 	tags := make([]string, 0, len(in.Tags))
 	for _, t := range in.Tags {
-		t = strings.ToLower(t)
-		if len(t) > maxTagLen || !tagName.MatchString(t) {
-			return invalid("tags", "must each be 1 to 32 characters from a-z, 0-9, dot, underscore and dash")
+		t, ok := NormalizeTag(t)
+		if !ok {
+			return invalid("tags", tagMsg)
 		}
 		tags = append(tags, t)
 	}

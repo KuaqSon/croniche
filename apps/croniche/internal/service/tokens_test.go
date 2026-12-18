@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"log/slog"
 	"regexp"
 	"strings"
@@ -110,6 +111,38 @@ func TestRevokeToken(t *testing.T) {
 	list, err := s.ListTokens(ctx)
 	if err != nil || len(list) != 2 || list[0].Name != "b" || list[1].RevokedAt == nil || list[0].RevokedAt != nil {
 		t.Fatalf("list: %+v %v", list, err)
+	}
+}
+
+func TestRevokeRejectsPendingChanges(t *testing.T) {
+	s := newTestService(t)
+	agent := agentActor(t, s)
+	other := agentActor(t, s)
+	j := mustJob(t, s, "j")
+	a1, _ := s.ProposeCreate(ctx, agent, goodJob("a"))
+	a2, _ := s.ProposeDelete(ctx, agent, j.ID)
+	done, _ := s.ProposeCreate(ctx, agent, goodJob("b"))
+	if err := s.RejectChange(ctx, actor, done.ID); err != nil {
+		t.Fatal(err)
+	}
+	keep, _ := s.ProposeCreate(ctx, other, goodJob("c"))
+	if err := s.RevokeToken(ctx, actor, agent.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []int64{a1.ID, a2.ID} {
+		c, err := s.GetChange(ctx, id)
+		if err != nil || c.Status != "rejected" || c.Reason != "token revoked" || c.ReviewedAt == nil {
+			t.Errorf("change %d = %+v, %v", id, c, err)
+		}
+		if !strings.Contains(allAudit(t, s), fmt.Sprintf("change.reject|change:%d||", id)) {
+			t.Errorf("change %d not audited:\n%s", id, allAudit(t, s))
+		}
+	}
+	if c, _ := s.GetChange(ctx, done.ID); c.Reason != "" {
+		t.Errorf("closed change touched: %+v", c)
+	}
+	if c, _ := s.GetChange(ctx, keep.ID); c.Status != "pending" {
+		t.Errorf("other token's change: %+v", c)
 	}
 }
 

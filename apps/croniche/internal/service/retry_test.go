@@ -339,7 +339,14 @@ func TestRetryCancelledByScheduleEditDisableDelete(t *testing.T) {
 					t.Fatalf("runs %d -> %d", before, n)
 				}
 			}
-			if n := len(tg.all()); n != c.alerts {
+			settle(s)
+			n := 0
+			for _, call := range tg.all() {
+				if !strings.Contains(call.form.Get("text"), " proposed to ") { // not the proposal's own message
+					n++
+				}
+			}
+			if n != c.alerts {
 				t.Fatalf("alerts = %d, want %d", n, c.alerts)
 			}
 		})

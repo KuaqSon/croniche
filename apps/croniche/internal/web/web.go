@@ -14,13 +14,15 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/KuaqSon/croniche/apps/croniche/internal/iplimit"
 	"github.com/KuaqSon/croniche/apps/croniche/internal/mcpserver"
 	"github.com/KuaqSon/croniche/apps/croniche/internal/service"
 )
 
 const (
-	cookieName = "__Host-croniche"
-	csp        = "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'; font-src 'self'"
+	cookieName   = "__Host-croniche"
+	maxFormBytes = 8 << 10
+	csp          = "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'; font-src 'self'"
 )
 
 //go:generate sh ../../../../tools/tailwind.sh -i styles/app.css -o static/app.css --minify
@@ -89,7 +91,7 @@ func byteSize(n int64) string {
 
 type server struct {
 	svc *service.Service
-	lim *limiter
+	lim *iplimit.Limiter
 	now func() time.Time
 }
 
@@ -106,7 +108,7 @@ func New(svc *service.Service, now func() time.Time) http.Handler {
 	if now == nil {
 		now = time.Now
 	}
-	s := &server{svc: svc, lim: newLimiter(now), now: now}
+	s := &server{svc: svc, lim: iplimit.New(now), now: now}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /login", s.loginPage)
 	mux.HandleFunc("POST /login", s.loginSubmit)
@@ -146,7 +148,7 @@ func New(svc *service.Service, now func() time.Time) http.Handler {
 	mux.HandleFunc("GET /schedule/preview", s.schedulePreview)
 	mux.HandleFunc("GET /static/", serveStatic)
 	mux.HandleFunc("POST /logout", s.logout)
-	mux.Handle("/mcp", mcpserver.New(svc, now)) // the SDK answers 405 to anything but POST
+	mux.Handle("/mcp", mcpserver.New(svc, now, s.lim)) // the SDK answers 405 to anything but POST
 	return securityHeaders(http.NewCrossOriginProtection().Handler(s.guard(mux)))
 }
 
@@ -248,8 +250,8 @@ func (s *server) loginSubmit(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	ip := clientIP(r)
-	if wait, ok := s.lim.take(ip); !ok {
+	ip := iplimit.ClientIP(r)
+	if wait, ok := s.lim.Take(ip); !ok {
 		w.Header().Set("Retry-After", strconv.Itoa(int((wait+time.Second-1)/time.Second)))
 		loginForm(w, r, http.StatusTooManyRequests, "Too many failed attempts. Try again later.")
 		return
@@ -257,7 +259,7 @@ func (s *server) loginSubmit(w http.ResponseWriter, r *http.Request) {
 	token, expires, err := s.svc.Login(r.Context(), r.PostForm.Get("username"), r.PostForm.Get("password"))
 	switch {
 	case err == nil:
-		s.lim.clear(ip)
+		s.lim.Clear(ip)
 		slog.Info("login", "ip", ip.String())
 		http.SetCookie(w, s.cookie(token, int(expires.Sub(s.now()).Round(time.Second)/time.Second)))
 		http.Redirect(w, r, "/", http.StatusSeeOther)
@@ -265,11 +267,11 @@ func (s *server) loginSubmit(w http.ResponseWriter, r *http.Request) {
 		slog.Warn("login failed", "ip", ip.String())
 		loginForm(w, r, http.StatusUnauthorized, "Wrong username or password.")
 	case errors.Is(err, service.ErrBusy):
-		s.lim.giveBack(ip)
+		s.lim.GiveBack(ip)
 		w.Header().Set("Retry-After", "5")
 		loginForm(w, r, http.StatusServiceUnavailable, "The server is busy. Try again in a moment.")
 	default:
-		s.lim.giveBack(ip)
+		s.lim.GiveBack(ip)
 		fail(w, r, "login", err)
 	}
 }

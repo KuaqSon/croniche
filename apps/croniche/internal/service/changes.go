@@ -22,7 +22,7 @@ type Change struct {
 	BaseUpdatedAt *time.Time // the job's UpdatedAt when the change was proposed
 	TokenID       int64
 	Status        string // pending, approved, rejected or stale
-	Reason        string // why a change went stale
+	Reason        string // why a change went stale, or "token revoked"
 	CreatedAt     time.Time
 	ReviewedAt    *time.Time
 }
@@ -30,6 +30,8 @@ type Change struct {
 var (
 	ErrChangeStale  = errors.New("change is stale")
 	ErrChangeClosed = errors.New("change is no longer pending")
+	// ErrBaseStale refuses a proposal built from a read of the job that a later edit has overtaken.
+	ErrBaseStale = errors.New("job changed since you read it; call get_job and propose again")
 )
 
 func changeTarget(id int64) string { return fmt.Sprintf("change:%d", id) }
@@ -126,7 +128,16 @@ func (s *Service) propose(ctx context.Context, a Actor, action string, jobID *in
 		}
 	}
 	c := Change{Action: action, JobID: jobID, TokenID: a.ID, Status: "pending", CreatedAt: fromMS(ms(s.now()))}
+	var tokenName, jobName string
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
+		// a revoke that commits first leaves the token unable to propose
+		err := tx.QueryRow(`SELECT name FROM api_tokens WHERE id=? AND revoked_at IS NULL`, a.ID).Scan(&tokenName)
+		if errors.Is(err, sql.ErrNoRows) {
+			return invalid("token", "is revoked")
+		}
+		if err != nil {
+			return err
+		}
 		var old Job
 		var baseMS *int64
 		if jobID != nil {
@@ -136,9 +147,10 @@ func (s *Service) propose(ctx context.Context, a Actor, action string, jobID *in
 			}
 			// the proposal was built from a read that a later edit has overtaken
 			if action == "update" && ms(old.UpdatedAt) != ms(base) {
-				return ErrChangeStale
+				return ErrBaseStale
 			}
 			c.BaseUpdatedAt = &old.UpdatedAt
+			jobName = old.Name
 			b := ms(old.UpdatedAt)
 			baseMS = &b
 		}
@@ -152,6 +164,9 @@ func (s *Service) propose(ctx context.Context, a Actor, action string, jobID *in
 				return err
 			}
 			c.Proposed = *in
+			if jobName == "" {
+				jobName = in.Name
+			}
 		}
 		res, err := tx.Exec(`INSERT INTO pending_changes(job_id,action,payload,base_updated_at,proposed_by_token,status,created_at)
 			VALUES(?,?,?,?,?,'pending',?)`, jobID, action, string(payload), baseMS, a.ID, ms(c.CreatedAt))
@@ -170,6 +185,9 @@ func (s *Service) propose(ctx context.Context, a Actor, action string, jobID *in
 	if err != nil {
 		return Change{}, err
 	}
+	// names only: the command, env and variables never leave the server
+	s.notifyChange(c.ID, fmt.Sprintf("Croniche: agent %q proposed to %s job %q (change #%d). Review it in Approvals.",
+		tokenName, action, jobName, c.ID))
 	return c, nil
 }
 
