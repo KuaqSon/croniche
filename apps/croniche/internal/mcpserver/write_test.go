@@ -1,0 +1,175 @@
+package mcpserver_test
+
+import (
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/KuaqSon/croniche/apps/croniche/internal/service"
+)
+
+type proposedOut struct {
+	ChangeID int64  `json:"change_id"`
+	Status   string `json:"status"`
+	Message  string `json:"message"`
+}
+
+type changeOut struct {
+	ID         int64      `json:"id"`
+	Action     string     `json:"action"`
+	JobID      *int64     `json:"job_id"`
+	Status     string     `json:"status"`
+	Reason     string     `json:"reason"`
+	CreatedAt  time.Time  `json:"created_at"`
+	ReviewedAt *time.Time `json:"reviewed_at"`
+}
+
+func TestMCPCreateJobPending(t *testing.T) {
+	e := newEnv(t, nil)
+	_, sec := e.token("write")
+	cs := e.connect(sec)
+	var out proposedOut
+	res := call(t, cs, "create_job", map[string]any{"name": "nightly", "schedule": "0 2 * * *", "command": "echo hi"}, &out)
+	if res.IsError || out.ChangeID == 0 || out.Status != "pending" || out.Message != "Waiting for approval in the Croniche UI." {
+		t.Fatalf("create_job = %+v %s", out, errText(res))
+	}
+	if jobs, _ := e.svc.ListJobs(t.Context(), 0, 0); len(jobs) != 0 {
+		t.Fatalf("job exists before approval: %v", jobs)
+	}
+	var ch changeOut
+	call(t, cs, "get_change", map[string]any{"id": out.ChangeID}, &ch)
+	if ch.Status != "pending" || ch.Action != "create" || ch.JobID != nil || ch.ReviewedAt != nil || ch.CreatedAt.IsZero() {
+		t.Fatalf("get_change = %+v", ch)
+	}
+	c, err := e.svc.GetChange(t.Context(), out.ChangeID)
+	if err != nil || c.Proposed.Timezone != "UTC" || c.Proposed.TimeoutSec != 3600 || !c.Proposed.Enabled {
+		t.Fatalf("defaults: %+v, %v", c.Proposed, err)
+	}
+	if _, err := e.svc.ApproveChange(t.Context(), user1, out.ChangeID); err != nil {
+		t.Fatal(err)
+	}
+	call(t, cs, "get_change", map[string]any{"id": out.ChangeID}, &ch)
+	if ch.Status != "approved" || ch.JobID == nil || ch.ReviewedAt == nil {
+		t.Fatalf("after approve = %+v", ch)
+	}
+	if j, err := e.svc.GetJob(t.Context(), *ch.JobID); err != nil || j.Name != "nightly" {
+		t.Fatalf("job = %+v, %v", j, err)
+	}
+}
+
+func TestMCPUpdateJobPartial(t *testing.T) {
+	e := newEnv(t, nil)
+	v, err := e.svc.CreateVariable(t.Context(), user1, service.VariableInput{Name: "TOKEN", Kind: "plain", Value: ptr("x")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	j := e.job("j", func(in *service.JobInput) {
+		in.Env, in.Workdir, in.VariableIDs = map[string]string{"A": "1"}, "/tmp", []int64{v.ID}
+	})
+	_, sec := e.token("write")
+	cs := e.connect(sec)
+	var out proposedOut
+	if res := call(t, cs, "update_job", map[string]any{"id": j.ID, "command": "echo new"}, &out); res.IsError {
+		t.Fatal(errText(res))
+	}
+	c, _ := e.svc.GetChange(t.Context(), out.ChangeID)
+	want := j.JobInput
+	want.Command = "echo new"
+	if c.Action != "update" || c.Proposed.Command != "echo new" || c.Proposed.Name != want.Name || c.Proposed.Workdir != "/tmp" ||
+		c.Proposed.Env["A"] != "1" || !slices.Equal(c.Proposed.VariableIDs, []int64{v.ID}) || c.Proposed.Enabled != want.Enabled {
+		t.Fatalf("proposed = %+v", c.Proposed)
+	}
+
+	call(t, cs, "update_job", map[string]any{"id": j.ID, "variables": []string{}, "enabled": false}, &out)
+	c, _ = e.svc.GetChange(t.Context(), out.ChangeID)
+	if len(c.Proposed.VariableIDs) != 0 || c.Proposed.Enabled || c.Proposed.Command != "true" {
+		t.Fatalf("cleared = %+v", c.Proposed)
+	}
+	call(t, cs, "update_job", map[string]any{"id": j.ID, "variables": []string{"TOKEN"}}, &out)
+	c, _ = e.svc.GetChange(t.Context(), out.ChangeID)
+	if !slices.Equal(c.Proposed.VariableIDs, []int64{v.ID}) {
+		t.Fatalf("by name = %+v", c.Proposed)
+	}
+	if res := call(t, cs, "update_job", map[string]any{"id": 999, "command": "x"}, nil); errText(res) != "not found" {
+		t.Fatalf("missing job: %q", errText(res))
+	}
+}
+
+func TestMCPDeleteJobPending(t *testing.T) {
+	e := newEnv(t, nil)
+	j := e.job("j", nil)
+	_, sec := e.token("write")
+	cs := e.connect(sec)
+	var out proposedOut
+	if res := call(t, cs, "delete_job", map[string]any{"id": j.ID}, &out); res.IsError || out.Status != "pending" {
+		t.Fatalf("delete_job = %+v %s", out, errText(res))
+	}
+	if _, err := e.svc.GetJob(t.Context(), j.ID); err != nil {
+		t.Fatalf("job gone before approval: %v", err)
+	}
+	if _, err := e.svc.ApproveChange(t.Context(), user1, out.ChangeID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.GetJob(t.Context(), j.ID); err == nil {
+		t.Fatal("job still there after approval")
+	}
+}
+
+func TestMCPGetChangeOwnOnly(t *testing.T) {
+	e := newEnv(t, nil)
+	_, a := e.token("write")
+	_, b := e.token("write")
+	var out proposedOut
+	call(t, e.connect(a), "create_job", map[string]any{"name": "n", "schedule": "0 2 * * *", "command": "true"}, &out)
+	cb := e.connect(b)
+	for _, id := range []int64{out.ChangeID, 999} {
+		if res := call(t, cb, "get_change", map[string]any{"id": id}, nil); errText(res) != "not found" {
+			t.Fatalf("id %d: %q", id, errText(res))
+		}
+	}
+}
+
+func TestMCPWriteValidation(t *testing.T) {
+	e := newEnv(t, nil)
+	e.job("taken", nil)
+	_, sec := e.token("write")
+	cs := e.connect(sec)
+	res := call(t, cs, "create_job", map[string]any{"name": "n", "schedule": "nope", "command": "true"}, nil)
+	if !strings.HasPrefix(errText(res), "schedule:") {
+		t.Fatalf("schedule: %q", errText(res))
+	}
+	res = call(t, cs, "create_job", map[string]any{"name": "n", "schedule": "0 2 * * *", "command": "true", "variables": []string{"NOPE"}}, nil)
+	if errText(res) != "unknown variable NOPE" {
+		t.Fatalf("variable: %q", errText(res))
+	}
+	res = call(t, cs, "create_job", map[string]any{"name": "taken", "schedule": "0 2 * * *", "command": "true"}, nil)
+	if errText(res) != "name: already exists" {
+		t.Fatalf("dup: %q", errText(res))
+	}
+	if n, _ := e.svc.ListChanges(t.Context(), "", 0, 0); len(n) != 0 {
+		t.Fatalf("changes recorded: %v", n)
+	}
+}
+
+func TestMCPStaleVisible(t *testing.T) {
+	e := newEnv(t, nil)
+	j := e.job("j", nil)
+	_, sec := e.token("write")
+	cs := e.connect(sec)
+	var out proposedOut
+	call(t, cs, "update_job", map[string]any{"id": j.ID, "command": "echo agent"}, &out)
+	edit := j.JobInput
+	edit.Command = "echo human"
+	if _, err := e.svc.UpdateJob(t.Context(), user1, j.ID, edit); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.ApproveChange(t.Context(), user1, out.ChangeID); err == nil {
+		t.Fatal("approve should be stale")
+	}
+	var ch changeOut
+	call(t, cs, "get_change", map[string]any{"id": out.ChangeID}, &ch)
+	if ch.Status != "stale" || ch.Reason == "" || ch.ReviewedAt == nil {
+		t.Fatalf("get_change = %+v", ch)
+	}
+}

@@ -26,7 +26,7 @@ type Change struct {
 }
 
 var (
-	ErrChangeStale  = errors.New("the job changed since this change was proposed")
+	ErrChangeStale  = errors.New("change is stale")
 	ErrChangeClosed = errors.New("change is no longer pending")
 )
 
@@ -179,7 +179,8 @@ func (s *Service) CountPendingChanges(ctx context.Context) (n int, err error) {
 // ApproveChange applies a pending change as a by a, checking that the job is
 // unchanged since the proposal. The check, the job write and the change's new
 // status commit in one transaction. A change that can no longer apply is
-// recorded as stale and ErrChangeStale returned.
+// recorded as stale, audited, and returned with ErrChangeStale. Any other
+// error returns the zero Change.
 //
 // It holds jobMu throughout, like every job write; a delete also reserves the
 // job under runMu, taken after jobMu as in DeleteJob.
@@ -191,11 +192,11 @@ func (s *Service) ApproveChange(ctx context.Context, a Actor, id int64) (Change,
 		return Change{}, err
 	}
 	if c.Status != "pending" {
-		return c, ErrChangeClosed
+		return Change{}, ErrChangeClosed
 	}
 	if c.Action == "delete" {
 		if err := s.reserveDelete(*c.JobID); err != nil {
-			return c, err
+			return Change{}, err
 		}
 		defer s.release(*c.JobID)
 	}
@@ -225,13 +226,13 @@ func (s *Service) ApproveChange(ctx context.Context, a Actor, id int64) (Change,
 			return err
 		}
 		if stale != "" {
-			return nil
+			return s.audit(tx, a, "change.approve", changeTarget(id), nil, map[string]any{"result": "stale", "reason": stale})
 		}
 		return s.audit(tx, a, "change.approve", changeTarget(id), nil, map[string]any{"action": c.Action, "job_id": c.JobID})
 	})
 	switch {
 	case err != nil:
-		return c, err
+		return Change{}, err
 	case stale != "":
 		return c, ErrChangeStale
 	case c.Action == "delete":

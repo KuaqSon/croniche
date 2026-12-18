@@ -227,8 +227,14 @@ func TestApproveStale(t *testing.T) {
 	if !errors.Is(err, ErrChangeStale) || got.Reason != "variable 1 no longer exists" {
 		t.Fatalf("approve missing var = %+v, %v", got, err)
 	}
-	if auditCount(t, s, "change.approve") != 0 {
-		t.Fatal("stale changes must not be audited as approved")
+	// every stale approval is audited, as stale
+	var n int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM audit_log WHERE action='change.approve' AND actor_type='user'
+		AND target LIKE 'change:%' AND after LIKE '%"result":"stale"%' AND after LIKE '%"reason":"%'`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 5 || auditCount(t, s, "change.approve") != 5 {
+		t.Fatalf("stale audit rows = %d of %d", n, auditCount(t, s, "change.approve"))
 	}
 }
 
@@ -269,8 +275,8 @@ func TestApproveDeleteRunningJob(t *testing.T) {
 		t.Fatal(err)
 	}
 	<-started
-	if _, err := s.ApproveChange(ctx, actor, c.ID); !errors.Is(err, ErrJobRunning) {
-		t.Fatalf("err = %v", err)
+	if got, err := s.ApproveChange(ctx, actor, c.ID); !errors.Is(err, ErrJobRunning) || got.ID != 0 {
+		t.Fatalf("got = %+v, err = %v", got, err)
 	}
 	close(release)
 	settle(s)

@@ -234,7 +234,8 @@ func TestMCPToolsByScope(t *testing.T) {
 	e := newEnv(t, nil)
 	read := []string{"get_job", "get_run_log", "list_jobs", "list_runs", "list_variables"}
 	operate := []string{"disable_job", "enable_job", "get_job", "get_run_log", "list_jobs", "list_runs", "list_variables", "run_job_now"}
-	for scope, want := range map[string][]string{"read": read, "operate": operate, "write": operate} {
+	write := slices.Sorted(slices.Values(append(slices.Clone(operate), "create_job", "update_job", "delete_job", "get_change")))
+	for scope, want := range map[string][]string{"read": read, "operate": operate, "write": write} {
 		_, sec := e.token(scope)
 		if got := toolNames(t, e.connect(sec)); !slices.Equal(got, want) {
 			t.Errorf("%s: %v", scope, got)

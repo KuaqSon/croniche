@@ -31,7 +31,8 @@ func shown(ctx context.Context, tool string, err error) error {
 	switch {
 	case err == nil, errors.As(err, &te), errors.As(err, &ve),
 		errors.Is(err, service.ErrNotFound), errors.Is(err, service.ErrJobRunning),
-		errors.Is(err, service.ErrShuttingDown), errors.Is(err, service.ErrLogGone):
+		errors.Is(err, service.ErrShuttingDown), errors.Is(err, service.ErrLogGone),
+		errors.Is(err, service.ErrChangeStale), errors.Is(err, service.ErrChangeClosed):
 		return err
 	}
 	if ctx.Err() == nil {
@@ -161,6 +162,10 @@ func addTools(srv *mcp.Server, scope string, d *deps) {
 	add(srv, scope, "operate", "enable_job", "Enable a job so it runs on schedule.", d.setEnabled(true))
 	add(srv, scope, "operate", "disable_job", "Disable a job so it no longer runs on schedule.", d.setEnabled(false))
 	add(srv, scope, "operate", "run_job_now", "Start a run of a job now, even when it is disabled.", d.runNow)
+	add(srv, scope, "write", "create_job", "Propose a new job. It is created only after a user approves it in the Croniche UI.", d.createJob)
+	add(srv, scope, "write", "update_job", "Propose changes to a job; fields left out keep their current value. Applied only after a user approves it.", d.updateJob)
+	add(srv, scope, "write", "delete_job", "Propose deleting a job. Applied only after a user approves it.", d.deleteJob)
+	add(srv, scope, "write", "get_change", "Show the status of a change you proposed: pending, approved, rejected or stale.", d.getChange)
 }
 
 func pageOf(p int) int { return max(p, 1) }
@@ -276,4 +281,138 @@ func (d *deps) runNow(ctx context.Context, a service.Actor, in idIn) (runNowOut,
 	}
 	id, err := d.svc.RunNow(ctx, a, in.ID)
 	return runNowOut{RunID: id}, err
+}
+
+type createJobIn struct {
+	Name       string            `json:"name"`
+	Schedule   string            `json:"schedule" jsonschema:"5-field cron expression"`
+	Timezone   string            `json:"timezone,omitempty" jsonschema:"IANA time zone; default UTC"`
+	Command    string            `json:"command"`
+	Workdir    string            `json:"workdir,omitempty" jsonschema:"absolute path"`
+	Env        map[string]string `json:"env,omitempty"`
+	TimeoutSec int               `json:"timeout_sec,omitempty" jsonschema:"default 3600"`
+	Enabled    *bool             `json:"enabled,omitempty" jsonschema:"default true"`
+	Variables  []string          `json:"variables,omitempty" jsonschema:"names of variables the job gets"`
+}
+
+// updateJobIn sends only what changes; nil means keep the current value.
+type updateJobIn struct {
+	ID         int64              `json:"id" jsonschema:"job id"`
+	Name       *string            `json:"name,omitempty"`
+	Schedule   *string            `json:"schedule,omitempty"`
+	Timezone   *string            `json:"timezone,omitempty"`
+	Command    *string            `json:"command,omitempty"`
+	Workdir    *string            `json:"workdir,omitempty"`
+	Env        *map[string]string `json:"env,omitempty" jsonschema:"replaces all env values; {} clears"`
+	TimeoutSec *int               `json:"timeout_sec,omitempty"`
+	Enabled    *bool              `json:"enabled,omitempty"`
+	Variables  *[]string          `json:"variables,omitempty" jsonschema:"replaces the variable names; [] removes all"`
+}
+
+type proposedOut struct {
+	ChangeID int64  `json:"change_id"`
+	Status   string `json:"status"`
+	Message  string `json:"message"`
+}
+
+type changeOut struct {
+	ID         int64      `json:"id"`
+	Action     string     `json:"action"`
+	JobID      *int64     `json:"job_id,omitempty"`
+	Status     string     `json:"status"`
+	Reason     string     `json:"reason"`
+	CreatedAt  time.Time  `json:"created_at"`
+	ReviewedAt *time.Time `json:"reviewed_at,omitempty"`
+}
+
+func proposed(c service.Change, err error) (proposedOut, error) {
+	if err != nil {
+		return proposedOut{}, err
+	}
+	return proposedOut{ChangeID: c.ID, Status: c.Status, Message: "Waiting for approval in the Croniche UI."}, nil
+}
+
+// variableIDs maps variable names to ids.
+func (d *deps) variableIDs(ctx context.Context, names []string) ([]int64, error) {
+	ids := []int64{}
+	if len(names) == 0 {
+		return ids, nil
+	}
+	vars, err := d.svc.ListVariables(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, n := range names {
+		i := slices.IndexFunc(vars, func(v service.Variable) bool { return v.Name == n })
+		if i < 0 {
+			return nil, toolErr("unknown variable " + n)
+		}
+		ids = append(ids, vars[i].ID)
+	}
+	return ids, nil
+}
+
+func (d *deps) createJob(ctx context.Context, a service.Actor, in createJobIn) (proposedOut, error) {
+	ids, err := d.variableIDs(ctx, in.Variables)
+	if err != nil {
+		return proposedOut{}, err
+	}
+	job := service.JobInput{Name: in.Name, Schedule: in.Schedule, Timezone: in.Timezone, Command: in.Command, Workdir: in.Workdir,
+		Env: in.Env, TimeoutSec: in.TimeoutSec, Enabled: in.Enabled == nil || *in.Enabled, VariableIDs: ids}
+	if job.Timezone == "" {
+		job.Timezone = "UTC"
+	}
+	if job.TimeoutSec == 0 {
+		job.TimeoutSec = 3600
+	}
+	return proposed(d.svc.ProposeCreate(ctx, a, job))
+}
+
+func (d *deps) updateJob(ctx context.Context, a service.Actor, in updateJobIn) (proposedOut, error) {
+	cur, err := d.svc.GetJob(ctx, in.ID)
+	if err != nil {
+		return proposedOut{}, err
+	}
+	job := cur.JobInput
+	set := func(dst *string, v *string) {
+		if v != nil {
+			*dst = *v
+		}
+	}
+	set(&job.Name, in.Name)
+	set(&job.Schedule, in.Schedule)
+	set(&job.Timezone, in.Timezone)
+	set(&job.Command, in.Command)
+	set(&job.Workdir, in.Workdir)
+	if in.Env != nil {
+		job.Env = *in.Env
+	}
+	if in.TimeoutSec != nil {
+		job.TimeoutSec = *in.TimeoutSec
+	}
+	if in.Enabled != nil {
+		job.Enabled = *in.Enabled
+	}
+	if in.Variables != nil {
+		if job.VariableIDs, err = d.variableIDs(ctx, *in.Variables); err != nil {
+			return proposedOut{}, err
+		}
+	}
+	return proposed(d.svc.ProposeUpdate(ctx, a, in.ID, job))
+}
+
+func (d *deps) deleteJob(ctx context.Context, a service.Actor, in idIn) (proposedOut, error) {
+	return proposed(d.svc.ProposeDelete(ctx, a, in.ID))
+}
+
+// getChange hides other tokens' changes as not found.
+func (d *deps) getChange(ctx context.Context, a service.Actor, in idIn) (changeOut, error) {
+	c, err := d.svc.GetChange(ctx, in.ID)
+	if err == nil && c.TokenID != a.ID {
+		err = service.ErrNotFound
+	}
+	if err != nil {
+		return changeOut{}, err
+	}
+	return changeOut{ID: c.ID, Action: c.Action, JobID: c.JobID, Status: c.Status, Reason: c.Reason, CreatedAt: c.CreatedAt, ReviewedAt: c.ReviewedAt}, nil
 }
