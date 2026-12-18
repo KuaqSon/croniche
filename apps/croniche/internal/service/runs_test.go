@@ -1037,6 +1037,10 @@ func TestStopRunPending(t *testing.T) {
 	if err := s.StopRun(ctx, actor, id); !errors.Is(err, ErrStopPending) {
 		t.Fatalf("err = %v", err)
 	}
+	// a second stop while the first is still waiting is told the same
+	if err := s.StopRun(ctx, actor, id); !errors.Is(err, ErrStopPending) {
+		t.Fatalf("second stop: err = %v", err)
+	}
 	if strings.Contains(allAudit(t, s), "run.stop") {
 		t.Fatal("audited before the stop decided the outcome")
 	}

@@ -210,16 +210,47 @@ func (s *Service) alert(runID int64) {
 	s.sendAsync("send telegram alert", "run", runID, func(ctx context.Context) error { return s.sendAlert(ctx, runID) })
 }
 
+// noticeEvery is how often one token's proposals may send a message.
+const noticeEvery = time.Minute
+
+// notice is the last proposal message sent for a token.
+type notice struct {
+	sentAt time.Time
+	held   int // proposals since then that sent nothing
+}
+
+// clip cuts a name to 64 runes, so a message stays within Telegram's limits.
+func clip(name string) string {
+	if r := []rune(name); len(r) > 64 {
+		return string(r[:63]) + "…"
+	}
+	return name
+}
+
 // notifyChange tells the Telegram chat, when one is configured, about change
-// id in the background; during shutdown it sends nothing.
-func (s *Service) notifyChange(id int64, text string) {
+// id in the background; during shutdown it sends nothing. Each token sends at
+// most one message per noticeEvery; the next one counts those held back.
+// Run alerts do not go through here, so a burst of proposals never holds one up.
+func (s *Service) notifyChange(tokenID, id int64, text string) {
+	now := s.now()
 	s.runMu.Lock()
-	closing := s.closing
-	if !closing {
+	n := s.notices[tokenID]
+	send := !s.closing
+	switch {
+	case !send:
+	case n != nil && now.Sub(n.sentAt) < noticeEvery:
+		n.held++
+		send = false
+	default:
+		if n != nil && n.held > 0 {
+			text += fmt.Sprintf(" (+%d more since the last message)", n.held)
+		}
+		// ponytail: one entry per token that ever proposed; there are only a handful
+		s.notices[tokenID] = &notice{sentAt: now}
 		s.wg.Add(1) // held until sendAsync has made its own count
 	}
 	s.runMu.Unlock()
-	if closing {
+	if !send {
 		return
 	}
 	defer s.wg.Done()

@@ -274,7 +274,7 @@ func (s *server) decide(approve bool) http.HandlerFunc {
 			err = s.svc.RejectChange(r.Context(), actor(r), id)
 		}
 		switch {
-		case err == nil, errors.Is(err, service.ErrChangeStale):
+		case err == nil, errors.Is(err, service.ErrChangeStale), errors.Is(err, service.ErrChangeRevoked):
 			http.Redirect(w, r, fmt.Sprintf("/changes/%d", id), http.StatusSeeOther)
 		case errors.Is(err, service.ErrNotFound):
 			notFound(w)

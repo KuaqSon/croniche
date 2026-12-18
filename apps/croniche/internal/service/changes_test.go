@@ -103,6 +103,9 @@ func TestProposeSendsTelegram(t *testing.T) {
 		t.Fatalf("unconfigured calls = %+v", c)
 	}
 	configureTelegram(t, s)
+	t0 := s.now()
+	tick := func(n int) { s.now = func() time.Time { return t0.Add(time.Duration(n) * time.Minute) } } // past each message's throttle window
+	tick(1)
 	in := goodJob("new job")
 	in.Command = "echo SECRETCMD"
 	in.Env = map[string]string{"SECRETKEY": "SECRETVAL"}
@@ -110,6 +113,7 @@ func TestProposeSendsTelegram(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	tick(2)
 	up := j.JobInput
 	up.Name = "renamed backup"
 	up.Command = "echo SECRETCMD"
@@ -117,6 +121,7 @@ func TestProposeSendsTelegram(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	tick(3)
 	deleted, err := s.ProposeDelete(ctx, agent, j.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -451,5 +456,98 @@ func TestApproveConcurrent(t *testing.T) {
 	jobs, _ := s.ListJobs(ctx, JobFilter{}, 0, 0)
 	if ok != 1 || len(jobs) != 1 || len(fs.calls) != 1 || auditCount(t, s, "job.create") != 1 {
 		t.Fatalf("ok=%d jobs=%d sched=%v", ok, len(jobs), fs.calls)
+	}
+}
+
+// A change whose token was revoked without rejecting it (before revoking did
+// that) is refused and closed, not applied.
+func TestApproveRevokedTokenRefused(t *testing.T) {
+	s := newTestService(t)
+	agent := agentActor(t, s)
+	c, err := s.ProposeCreate(ctx, agent, goodJob("x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, s, `UPDATE api_tokens SET revoked_at=1 WHERE id=?`, agent.ID)
+	got, err := s.ApproveChange(ctx, actor, c.ID)
+	if !errors.Is(err, ErrChangeRevoked) || got.Status != "rejected" || got.Reason != "token revoked" {
+		t.Fatalf("approve = %+v, %v", got, err)
+	}
+	if g, _ := s.GetChange(ctx, c.ID); g.Status != "rejected" || g.ReviewedAt == nil {
+		t.Fatalf("stored = %+v", g)
+	}
+	if jobs, _ := s.ListJobs(ctx, JobFilter{}, 0, 0); len(jobs) != 0 {
+		t.Fatalf("job created: %+v", jobs)
+	}
+	if !strings.Contains(allAudit(t, s), `change.approve|change:1||{"reason":"token revoked","result":"rejected"}`) {
+		t.Fatalf("audit:\n%s", allAudit(t, s))
+	}
+}
+
+// One proposal message per token a minute; the next one counts the rest.
+// Run alerts are never held back.
+func TestProposeTelegramThrottled(t *testing.T) {
+	s := newTestService(t)
+	f := newFakeTelegram(t, s)
+	configureTelegram(t, s)
+	t0 := s.now()
+	agent, other := agentActor(t, s), agentActor(t, s)
+	for _, n := range []string{"a", "b", "c"} {
+		if _, err := s.ProposeCreate(ctx, agent, goodJob(n)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.ProposeCreate(ctx, other, goodJob("d")); err != nil {
+		t.Fatal(err)
+	}
+	j := mustJob(t, s, "failing")
+	withRunner(s, func(context.Context, runner.Request, io.Writer) (runner.Result, error) {
+		return runner.Result{ExitCode: 1}, nil
+	})
+	s.RunNow(ctx, actor, j.ID)
+	settle(s)
+	texts := func() (out []string) {
+		for _, c := range f.all() {
+			out = append(out, c.form.Get("text"))
+		}
+		return
+	}
+	got := texts()
+	if len(got) != 3 || !strings.Contains(strings.Join(got, "\n"), `job "a"`) || !strings.Contains(strings.Join(got, "\n"), `job "d"`) ||
+		!strings.Contains(strings.Join(got, "\n"), `job "failing" failed`) {
+		t.Fatalf("in the window: %q", got)
+	}
+	s.now = func() time.Time { return t0.Add(59 * time.Second) }
+	s.ProposeCreate(ctx, agent, goodJob("e"))
+	settle(s)
+	if n := len(f.all()); n != 3 {
+		t.Fatalf("sent inside the window: %q", texts())
+	}
+	s.now = func() time.Time { return t0.Add(61 * time.Second) }
+	c, _ := s.ProposeCreate(ctx, agent, goodJob("f"))
+	settle(s)
+	got = texts()
+	want := fmt.Sprintf(`Croniche: agent "agent" proposed to create job "f" (change #%d). Review it in Approvals. (+3 more since the last message)`, c.ID)
+	if len(got) != 4 || got[3] != want {
+		t.Fatalf("after the window: %q", got)
+	}
+}
+
+// Long names are cut so the message stays within Telegram's limits.
+func TestProposeTelegramClipsNames(t *testing.T) {
+	s := newTestService(t)
+	f := newFakeTelegram(t, s)
+	configureTelegram(t, s)
+	agent := agentActor(t, s)
+	mustExec(t, s, `UPDATE api_tokens SET name=? WHERE id=?`, strings.Repeat("t", 80), agent.ID)
+	c, err := s.ProposeCreate(ctx, agent, goodJob(strings.Repeat("é", 100)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	settle(s)
+	want := fmt.Sprintf(`Croniche: agent "%s…" proposed to create job "%s…" (change #%d). Review it in Approvals.`,
+		strings.Repeat("t", 63), strings.Repeat("é", 63), c.ID)
+	if got := f.all(); len(got) != 1 || got[0].form.Get("text") != want {
+		t.Fatalf("calls = %+v", got)
 	}
 }

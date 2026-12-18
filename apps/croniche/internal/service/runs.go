@@ -457,9 +457,18 @@ func (s *Service) StopRun(ctx context.Context, a Actor, runID int64) error {
 	}
 	s.runMu.Lock()
 	st := s.busy[r.JobID].stop
-	if st == nil || st.runID != runID || st.requested {
+	if st == nil || st.runID != runID {
 		s.runMu.Unlock()
 		return ErrRunFinished
+	}
+	if st.requested { // another stop is still waiting for the run to end
+		s.runMu.Unlock()
+		select {
+		case <-st.done:
+			return ErrRunFinished
+		default:
+			return ErrStopPending
+		}
 	}
 	st.requested = true
 	st.cancel(stopCause("stopped by " + a.Type))

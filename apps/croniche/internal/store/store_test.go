@@ -137,3 +137,44 @@ func TestOpenTightensExistingDir(t *testing.T) {
 		t.Errorf("mode = %o, want 700", got)
 	}
 }
+
+// Migration 005 rejects pending changes left by tokens revoked before revoking did that itself.
+func TestMigration005RejectsChangesOfRevokedTokens(t *testing.T) {
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(t.TempDir(), "c.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	files, _ := migrationFS.ReadDir("migrations")
+	for i, f := range files[:4] {
+		body, _ := migrationFS.ReadFile("migrations/" + f.Name())
+		if err := applyMigration(db, string(body), i+1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, q := range []string{
+		`INSERT INTO api_tokens(id,name,token_hash,scope,created_at,revoked_at) VALUES(1,'old',x'01','write',1,2),(2,'live',x'02','write',1,NULL)`,
+		`INSERT INTO pending_changes(id,action,payload,proposed_by_token,status,created_at) VALUES
+			(1,'create','{}',1,'pending',1),(2,'create','{}',2,'pending',1),(3,'create','{}',1,'approved',1)`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := migrate(db); err != nil {
+		t.Fatal(err)
+	}
+	want := map[int]string{1: "rejected|token revoked|true", 2: "pending||false", 3: "approved||false"}
+	for id, w := range want {
+		var status, reason string
+		var reviewed sql.NullInt64
+		if err := db.QueryRow(`SELECT status,reason,reviewed_at FROM pending_changes WHERE id=?`, id).Scan(&status, &reason, &reviewed); err != nil {
+			t.Fatal(err)
+		}
+		got := status + "|" + reason + "|" + map[bool]string{true: "true", false: "false"}[reviewed.Valid && reviewed.Int64 > 1e12]
+		if got != w {
+			t.Errorf("change %d = %s, want %s", id, got, w)
+		}
+	}
+}

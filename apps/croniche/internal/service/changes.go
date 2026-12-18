@@ -32,6 +32,8 @@ var (
 	ErrChangeClosed = errors.New("change is no longer pending")
 	// ErrBaseStale refuses a proposal built from a read of the job that a later edit has overtaken.
 	ErrBaseStale = errors.New("job changed since you read it; call get_job and propose again")
+	// ErrChangeRevoked refuses to apply a change whose token was revoked; the change is rejected.
+	ErrChangeRevoked = errors.New("the token that proposed this change was revoked")
 )
 
 func changeTarget(id int64) string { return fmt.Sprintf("change:%d", id) }
@@ -186,8 +188,8 @@ func (s *Service) propose(ctx context.Context, a Actor, action string, jobID *in
 		return Change{}, err
 	}
 	// names only: the command, env and variables never leave the server
-	s.notifyChange(c.ID, fmt.Sprintf("Croniche: agent %q proposed to %s job %q (change #%d). Review it in Approvals.",
-		tokenName, action, jobName, c.ID))
+	s.notifyChange(a.ID, c.ID, fmt.Sprintf("Croniche: agent %q proposed to %s job %q (change #%d). Review it in Approvals.",
+		clip(tokenName), action, clip(jobName), c.ID))
 	return c, nil
 }
 
@@ -230,7 +232,8 @@ func (s *Service) CountPendingChanges(ctx context.Context) (n int, err error) {
 // ApproveChange applies a pending change as a by a, checking that the job is
 // unchanged since the proposal. The check, the job write and the change's new
 // status commit in one transaction. A change that can no longer apply is
-// recorded as stale, audited, and returned with ErrChangeStale. Any other
+// recorded as stale, audited, and returned with ErrChangeStale; one whose token
+// was revoked is rejected, audited, and returned with ErrChangeRevoked. Any other
 // error returns the zero Change.
 //
 // It holds jobMu throughout, like every job write; a delete also reserves the
@@ -253,6 +256,7 @@ func (s *Service) ApproveChange(ctx context.Context, a Actor, id int64) (Change,
 	}
 	var job Job
 	var stale string
+	var revoked bool
 	err = s.inTx(ctx, func(tx *sql.Tx) error {
 		// re-read: a reject may have closed it since
 		if c, err = loadChange(tx, id); err != nil {
@@ -260,6 +264,17 @@ func (s *Service) ApproveChange(ctx context.Context, a Actor, id int64) (Change,
 		}
 		if c.Status != "pending" {
 			return ErrChangeClosed
+		}
+		if err := tx.QueryRow(`SELECT revoked_at IS NOT NULL FROM api_tokens WHERE id=?`, c.TokenID).Scan(&revoked); err != nil {
+			return err
+		}
+		if revoked {
+			now := fromMS(ms(s.now()))
+			c.Status, c.Reason, c.ReviewedAt = "rejected", "token revoked", &now
+			if _, err := tx.Exec(`UPDATE pending_changes SET status=?,reason=?,reviewed_at=? WHERE id=?`, c.Status, c.Reason, ms(now), id); err != nil {
+				return err
+			}
+			return s.audit(tx, a, "change.approve", changeTarget(id), nil, map[string]any{"result": "rejected", "reason": c.Reason})
 		}
 		if job, stale, err = s.applyChange(tx, a, c); err != nil {
 			return err
@@ -284,6 +299,8 @@ func (s *Service) ApproveChange(ctx context.Context, a Actor, id int64) (Change,
 	switch {
 	case err != nil:
 		return Change{}, err
+	case revoked:
+		return c, ErrChangeRevoked
 	case stale != "":
 		return c, ErrChangeStale
 	case c.Action == "delete":
