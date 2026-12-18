@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/url"
@@ -65,7 +66,7 @@ func TestJobCreateEditDelete(t *testing.T) {
 	if w = e.do("POST", "/jobs/1/delete", nil, c); w.Code != 303 || location(w) != "/" {
 		t.Fatalf("delete: %d %q", w.Code, location(w))
 	}
-	if _, err := e.svc.GetJob(t.Context(), 1); err == nil || err != service.ErrNotFound {
+	if _, err := e.svc.GetJob(t.Context(), 1); !errors.Is(err, service.ErrNotFound) {
 		t.Fatalf("GetJob after delete: %v", err)
 	}
 	for _, p := range []string{"/jobs/1/edit", "/jobs/x/edit"} {
@@ -213,11 +214,30 @@ func TestRunNowWhileRunning(t *testing.T) {
 	if w := e.do("POST", p, nil, c); w.Code != 303 {
 		t.Fatalf("first run: %d", w.Code)
 	}
-	w := e.do("POST", p, nil, c)
+	w := e.do("POST", p+"?page=2", nil, c)
 	close(block)
 	e.svc.Shutdown()
-	if w.Code != 409 || !strings.Contains(w.Body.String(), "already running") || !strings.Contains(w.Body.String(), "slow") {
-		t.Fatalf("second run: %d %s", w.Code, w.Body)
+	if w.Code != 303 || location(w) != "/?error=running&page=2" {
+		t.Fatalf("second run: %d %q", w.Code, location(w))
+	}
+	w = e.do("GET", location(w), nil, c)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "already running") {
+		t.Fatalf("banner: %d %s", w.Code, w.Body)
+	}
+	if w = e.do("GET", "/?error=shutting-down", nil, c); !strings.Contains(w.Body.String(), "shutting down") {
+		t.Fatalf("shutdown banner: %s", w.Body)
+	}
+}
+
+func TestListPagePastEnd(t *testing.T) {
+	e := newEnv(t)
+	c := withCookie(e.login())
+	e.newJob("a")
+	for _, p := range []string{"/?page=5", "/?page=1000000"} {
+		w := e.do("GET", p, nil, c)
+		if w.Code != 200 || !strings.Contains(w.Body.String(), "No jobs on this page") || strings.Contains(w.Body.String(), "No jobs yet") {
+			t.Errorf("%s: %d %s", p, w.Code, w.Body)
+		}
 	}
 }
 

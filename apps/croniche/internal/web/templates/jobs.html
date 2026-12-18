@@ -10,6 +10,7 @@
 <form method="post" action="/jobs/bulk" class="mt-6 grid gap-4">
 <input type="hidden" name="page" value="{{.Page}}">
 <div class="flex items-center gap-2">
+<input type="checkbox" data-select-all aria-label="Select all jobs" class="size-4 rounded-[4px] border border-input accent-primary">
 <button type="submit" name="action" value="enable" class="inline-flex items-center justify-center gap-1.5 rounded-md text-sm font-medium whitespace-nowrap outline-none transition-all focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 h-8 border bg-background px-3 shadow-xs hover:bg-accent hover:text-accent-foreground dark:border-input dark:bg-input/30">Enable</button>
 <button type="submit" name="action" value="disable" class="inline-flex items-center justify-center gap-1.5 rounded-md text-sm font-medium whitespace-nowrap outline-none transition-all focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 h-8 border bg-background px-3 shadow-xs hover:bg-accent hover:text-accent-foreground dark:border-input dark:bg-input/30">Disable</button>
 <span class="text-xs text-muted-foreground">Applies to the selected jobs</span>
@@ -18,7 +19,7 @@
 <table class="w-full text-sm">
 <thead>
 <tr class="border-b">
-<th class="h-10 w-10 px-2 text-left font-medium text-muted-foreground"><input type="checkbox" data-select-all aria-label="Select all jobs" class="size-4 rounded-[4px] border border-input accent-primary"></th>
+<th class="h-10 w-10 px-2"><span class="sr-only">Select</span></th>
 <th class="h-10 px-2 text-left font-medium text-muted-foreground">Name</th>
 <th class="h-10 px-2 text-left font-medium text-muted-foreground">Schedule</th>
 <th class="h-10 px-2 text-left font-medium text-muted-foreground">Last run</th>
@@ -53,11 +54,17 @@
 {{if .HasNext}}<a href="?page={{.More}}" class="inline-flex items-center justify-center gap-1.5 rounded-md text-sm font-medium whitespace-nowrap outline-none transition-all focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 h-8 border bg-background px-3 shadow-xs hover:bg-accent hover:text-accent-foreground dark:border-input dark:bg-input/30">Next{{template "icon-chevron-right"}}</a>{{end}}
 </nav>
 {{end}}
+{{else if gt .Page 1}}
+<div class="mt-6 flex flex-col items-center gap-2 rounded-xl border bg-card px-6 py-16 text-center text-card-foreground shadow-sm">
+<p class="text-sm text-muted-foreground">No jobs on this page.</p>
+<a href="/" class="inline-flex h-8 items-center justify-center gap-1.5 rounded-md border bg-background px-3 text-sm font-medium whitespace-nowrap shadow-xs outline-none transition-all hover:bg-accent hover:text-accent-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 dark:border-input dark:bg-input/30">Back to the first page</a>
+</div>
 {{else}}
 <div class="mt-6 flex flex-col items-center gap-2 rounded-xl border bg-card px-6 py-16 text-center text-card-foreground shadow-sm">
 <div class="flex size-10 items-center justify-center rounded-lg bg-muted text-muted-foreground">{{template "icon-clock"}}</div>
 <h2 class="font-medium">No jobs yet</h2>
 <p class="text-sm text-muted-foreground">Create your first job to run a command on a schedule.</p>
+<a href="/jobs/new" class="mt-2 inline-flex h-8 items-center justify-center gap-1.5 rounded-md border bg-background px-3 text-sm font-medium whitespace-nowrap shadow-xs outline-none transition-all hover:bg-accent hover:text-accent-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 dark:border-input dark:bg-input/30">{{template "icon-plus"}}New job</a>
 </div>
 {{end}}
 {{end}}

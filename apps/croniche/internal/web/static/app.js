@@ -20,7 +20,7 @@
       var mine = ++seq;
       var q = new URLSearchParams({ schedule: sched.value, timezone: tz.value });
       fetch("/schedule/preview?" + q, { credentials: "same-origin" })
-        .then(function (r) { return r.ok ? r.text() : null; })
+        .then(function (r) { return r.ok && !r.redirected ? r.text() : null; })
         .then(function (html) {
           if (html === null || mine !== seq) return;
           preview.innerHTML = html; // a fragment the server has already escaped

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,7 +16,8 @@ import (
 
 const (
 	pageSize        = 50
-	maxJobFormBytes = 1 << 20 // the command alone may be 100 KiB
+	maxPage         = 1_000_000 // keeps (page-1)*pageSize far from overflow
+	maxJobFormBytes = 1 << 20   // the command alone may be 100 KiB
 	previewCount    = 5
 	defaultTimeout  = 3600
 	defaultTimezone = "UTC"
@@ -33,7 +35,7 @@ func pageNum(r *http.Request) int {
 	if err != nil || n < 1 {
 		return 1
 	}
-	return n
+	return min(n, maxPage)
 }
 
 // formErr extracts a field error that should be shown beside the form.
@@ -124,7 +126,12 @@ func (s *server) nextRun(j service.Job) string {
 	return t[0].In(loc).Format("2006-01-02 15:04 MST")
 }
 
-// listPage renders the job list; msg, when set, is an error banner.
+// listErrors are the banners a redirect to the list can ask for with ?error=.
+var listErrors = map[string]string{
+	"running":       "That job is already running.",
+	"shutting-down": "Croniche is shutting down. Try again shortly.",
+}
+
 func (s *server) listPage(w http.ResponseWriter, r *http.Request, status int, msg string) {
 	n := pageNum(r)
 	jobs, err := s.svc.ListJobs(r.Context(), pageSize+1, (n-1)*pageSize)
@@ -153,7 +160,9 @@ func (s *server) listPage(w http.ResponseWriter, r *http.Request, status int, ms
 	s.page(w, r, status, "jobs.html", "Jobs", "jobs", l)
 }
 
-func (s *server) jobs(w http.ResponseWriter, r *http.Request) { s.listPage(w, r, http.StatusOK, "") }
+func (s *server) jobs(w http.ResponseWriter, r *http.Request) {
+	s.listPage(w, r, http.StatusOK, listErrors[r.URL.Query().Get("error")])
+}
 
 type previewData struct {
 	Times []time.Time
@@ -329,10 +338,18 @@ func (s *server) deleteJob(w http.ResponseWriter, r *http.Request) {
 }
 
 // backToList returns to the list page the action came from.
-func backToList(w http.ResponseWriter, r *http.Request) {
-	to := "/"
+// flag, when set, asks the list for an error banner.
+func backToList(w http.ResponseWriter, r *http.Request, flag string) {
+	q := url.Values{}
 	if n := pageNum(r); n > 1 {
-		to = "/?page=" + strconv.Itoa(n)
+		q.Set("page", strconv.Itoa(n))
+	}
+	if flag != "" {
+		q.Set("error", flag)
+	}
+	to := "/"
+	if len(q) > 0 {
+		to += "?" + q.Encode()
 	}
 	http.Redirect(w, r, to, http.StatusSeeOther)
 }
@@ -344,7 +361,7 @@ func (s *server) setEnabled(w http.ResponseWriter, r *http.Request, ids []int64,
 	case err != nil:
 		fail(w, r, "set enabled", err)
 	default:
-		backToList(w, r)
+		backToList(w, r, "")
 	}
 }
 
@@ -385,7 +402,7 @@ func (s *server) bulk(w http.ResponseWriter, r *http.Request) {
 		ids = append(ids, id)
 	}
 	if len(ids) == 0 {
-		backToList(w, r)
+		backToList(w, r, "")
 		return
 	}
 	s.setEnabled(w, r, ids, enabled)
@@ -397,6 +414,9 @@ func (s *server) runNow(w http.ResponseWriter, r *http.Request) {
 		notFound(w)
 		return
 	}
+	if !parseForm(w, r) {
+		return
+	}
 	runID, err := s.svc.RunNow(r.Context(), actor(r), id)
 	switch {
 	case err == nil:
@@ -404,13 +424,9 @@ func (s *server) runNow(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, service.ErrNotFound):
 		notFound(w)
 	case errors.Is(err, service.ErrJobRunning):
-		name := fmt.Sprint(id)
-		if j, gerr := s.svc.GetJob(r.Context(), id); gerr == nil {
-			name = j.Name
-		}
-		s.listPage(w, r, http.StatusConflict, fmt.Sprintf("Job %s is already running.", name))
+		backToList(w, r, "running")
 	case errors.Is(err, service.ErrShuttingDown):
-		s.listPage(w, r, http.StatusServiceUnavailable, "Croniche is shutting down. Try again shortly.")
+		backToList(w, r, "shutting-down")
 	default:
 		fail(w, r, "run now", err)
 	}
