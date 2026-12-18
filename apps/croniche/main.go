@@ -17,7 +17,7 @@ import (
 )
 
 const usage = `usage:
-  croniche serve  -data <dir> -runner-socket <path> [-key <path>] [-port <n>]
+  croniche serve  -data <dir> -runner-socket <path> [-key <path>] [-port <n>] [-telegram-api <url>]
   croniche runner [-socket <path>]
   croniche admin  -data <dir> -username <name>   (the password is read from the terminal or stdin)
 `
@@ -60,6 +60,7 @@ func dispatch(ctx context.Context, args []string, stdin *os.File, stderr io.Writ
 		sock := fs.String("runner-socket", "", "runner socket path")
 		key := fs.String("key", "", "secret key file (default <data>/secret.key)")
 		port := fs.Int("port", 8080, "HTTP port on 127.0.0.1 (0 lets the system choose)")
+		tgAPI := fs.String("telegram-api", "", "Telegram Bot API root (default: the official API)")
 		if err := parse(fs, args[1:]); err != nil {
 			return err
 		}
@@ -72,7 +73,7 @@ func dispatch(ctx context.Context, args []string, stdin *os.File, stderr io.Writ
 		if *key == "" {
 			*key = filepath.Join(*data, "secret.key")
 		}
-		return serve(ctx, serveConfig{dataDir: *data, runnerSocket: *sock, keyPath: *key, port: *port})
+		return serve(ctx, serveConfig{dataDir: *data, runnerSocket: *sock, keyPath: *key, port: *port, telegramAPI: *tgAPI})
 	case "runner":
 		sock := fs.String("socket", "", "socket path (default: socket from systemd)")
 		if err := parse(fs, args[1:]); err != nil {

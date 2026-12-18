@@ -3,12 +3,16 @@ package main
 import (
 	"context"
 	"database/sql"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -333,6 +337,119 @@ func TestE2EAuth(t *testing.T) {
 	addr = srv.addr(t)
 	if got := get(t, addr, "/", cookie); got.StatusCode != http.StatusSeeOther {
 		t.Errorf("old session after reset: %d, want 303", got.StatusCode)
+	}
+	srv.stop(syscall.SIGTERM, 15*time.Second)
+}
+
+// post sends a form like a non-browser client (no Origin, so CrossOriginProtection lets it through).
+func post(t *testing.T, addr, path, cookie string, form url.Values) *http.Response {
+	t.Helper()
+	req, err := http.NewRequest("POST", "http://"+addr+path, strings.NewReader(form.Encode()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Cookie", cookie)
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	return resp
+}
+
+func getBody(t *testing.T, addr, path, cookie string) string {
+	t.Helper()
+	req, _ := http.NewRequest("GET", "http://"+addr+path, nil)
+	req.Header.Set("Cookie", cookie)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	return string(b)
+}
+
+func TestE2EWebJobFlow(t *testing.T) {
+	e := newE2E(t)
+	const secretValue = "s3cr3t-value-for-e2e"
+	const token = "123456:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef_-12"
+
+	var mu sync.Mutex
+	var msgs []string
+	tg := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.ParseForm()
+		mu.Lock()
+		msgs = append(msgs, r.URL.Path+" "+r.PostForm.Get("text"))
+		mu.Unlock()
+		w.Write([]byte(`{"ok":true}`))
+	}))
+	defer tg.Close()
+
+	e.startRunner(t)
+	first := e.startServe(t)
+	first.addr(t)
+	first.stop(syscall.SIGTERM, 15*time.Second)
+	if out, err := e.admin(t, "correct horse 42"); err != nil {
+		t.Fatalf("admin: %v\n%s", err, out)
+	}
+	srv := start(t, exec.Command(e.bin, "serve", "-data", e.data, "-runner-socket", e.sock, "-key", e.key, "-port", "0", "-telegram-api", tg.URL))
+	addr := srv.addr(t)
+
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := client.PostForm("http://"+addr+"/login", url.Values{"username": {"admin"}, "password": {"correct horse 42"}})
+	if err != nil || len(resp.Cookies()) != 1 {
+		t.Fatalf("login: %v %v", err, resp)
+	}
+	resp.Body.Close()
+	cookie := resp.Cookies()[0].Name + "=" + resp.Cookies()[0].Value
+
+	must := func(r *http.Response, want int, what string) {
+		t.Helper()
+		if r.StatusCode != want {
+			t.Fatalf("%s: %d, want %d\n%s", what, r.StatusCode, want, srv.out)
+		}
+	}
+	must(post(t, addr, "/settings/telegram", cookie, url.Values{"chat_id": {"42"}, "token": {token}}), 303, "save telegram")
+	must(post(t, addr, "/variables", cookie, url.Values{"name": {"TOKEN"}, "kind": {"secret"}, "value": {secretValue}}), 303, "create variable")
+	db := openRO(t, e.data)
+	var varID int
+	if err := db.QueryRow(`SELECT id FROM variables WHERE name='TOKEN'`).Scan(&varID); err != nil {
+		t.Fatal(err)
+	}
+	must(post(t, addr, "/jobs", cookie, url.Values{
+		"name": {"web-job"}, "schedule": {"0 0 1 1 *"}, "timezone": {"UTC"}, "command": {`echo "$TOKEN" && exit 3`},
+		"timeout_sec": {"30"}, "enabled": {"1"}, "variable_id": {strconv.Itoa(varID)},
+	}), 303, "create job")
+	var jobID int
+	if err := db.QueryRow(`SELECT id FROM jobs WHERE name='web-job'`).Scan(&jobID); err != nil {
+		t.Fatal(err)
+	}
+	r := post(t, addr, "/jobs/"+strconv.Itoa(jobID)+"/run", cookie, url.Values{})
+	must(r, 303, "run now")
+	runPath := r.Header.Get("Location")
+	if !strings.HasPrefix(runPath, "/runs/") {
+		t.Fatalf("run redirect %q", runPath)
+	}
+	waitFor(t, 20*time.Second, "run to finish", func() bool { return runStatus(db, "web-job") == "failed" }, srv)
+
+	page := getBody(t, addr, runPath, cookie)
+	if !strings.Contains(page, "failed") || !strings.Contains(page, "<dd>3</dd>") {
+		t.Errorf("run page lacks failed/exit 3:\n%s", page)
+	}
+	logs := getBody(t, addr, runPath+"/log", cookie)
+	if strings.Contains(page+logs, secretValue) || !strings.Contains(logs, "***") {
+		t.Errorf("log not masked:\n%s", logs)
+	}
+
+	waitFor(t, 10*time.Second, "telegram message", func() bool { mu.Lock(); defer mu.Unlock(); return len(msgs) > 0 }, srv)
+	time.Sleep(time.Second) // a duplicate would land by now
+	mu.Lock()
+	defer mu.Unlock()
+	if len(msgs) != 1 || strings.Contains(msgs[0], secretValue) || !strings.HasPrefix(msgs[0], "/bot"+token+"/sendMessage ") {
+		t.Errorf("telegram messages: %q", msgs)
 	}
 	srv.stop(syscall.SIGTERM, 15*time.Second)
 }

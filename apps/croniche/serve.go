@@ -28,7 +28,8 @@ const (
 
 type serveConfig struct {
 	dataDir, runnerSocket, keyPath string
-	port                           int // 0 lets the system choose
+	port                           int    // 0 lets the system choose
+	telegramAPI                    string // empty means the official Bot API
 }
 
 // jobScheduler adapts the scheduler to the service's job change notifications.
@@ -91,7 +92,7 @@ func serve(ctx context.Context, c serveConfig) error {
 		return fmt.Errorf("port %d: %w", c.port, err)
 	}
 	defer ln.Close()
-	svc := service.New(service.Config{Store: st, Box: box, Runner: runner.Client{Socket: c.runnerSocket}})
+	svc := service.New(service.Config{Store: st, Box: box, Runner: runner.Client{Socket: c.runnerSocket}, TelegramAPI: c.telegramAPI})
 	if err := svc.RecoverRuns(ctx); err != nil {
 		return fmt.Errorf("recover runs: %w", err)
 	}
