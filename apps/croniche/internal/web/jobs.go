@@ -146,7 +146,7 @@ var listErrors = map[string]string{
 	"shutting-down": "Croniche is shutting down. Try again shortly.",
 }
 
-func (s *server) listPage(w http.ResponseWriter, r *http.Request, status int, msg string) {
+func (s *server) listPage(w http.ResponseWriter, r *http.Request, msg string) {
 	n := pageNum(r)
 	jobs, err := s.svc.ListJobs(r.Context(), pageSize+1, (n-1)*pageSize)
 	if err != nil {
@@ -171,11 +171,11 @@ func (s *server) listPage(w http.ResponseWriter, r *http.Request, status int, ms
 		}
 		l.Rows = append(l.Rows, row)
 	}
-	s.page(w, r, status, "jobs.html", "Jobs", "jobs", l)
+	s.page(w, r, http.StatusOK, "jobs.html", "Jobs", "jobs", l)
 }
 
 func (s *server) jobs(w http.ResponseWriter, r *http.Request) {
-	s.listPage(w, r, http.StatusOK, listErrors[r.URL.Query().Get("error")])
+	s.listPage(w, r, listErrors[r.URL.Query().Get("error")])
 }
 
 type previewData struct {
@@ -207,6 +207,7 @@ func (s *server) schedulePreview(w http.ResponseWriter, r *http.Request) {
 var fieldLabels = map[string]string{
 	"name": "Name", "schedule": "Schedule", "timezone": "Timezone", "command": "Command",
 	"workdir": "Working directory", "timeout_sec": "Timeout", "variable_ids": "Variables",
+	"kind": "Kind", "value": "Value", "description": "Description",
 }
 
 type jobFormData struct {
@@ -368,12 +369,14 @@ func backToList(w http.ResponseWriter, r *http.Request, flag string) {
 	http.Redirect(w, r, to, http.StatusSeeOther)
 }
 
-func (s *server) setEnabled(w http.ResponseWriter, r *http.Request, ids []int64, enabled bool) {
+func (s *server) setEnabled(w http.ResponseWriter, r *http.Request, ids []int64, enabled bool, backTo string) {
 	switch err := s.svc.SetEnabled(r.Context(), actor(r), ids, enabled); {
 	case errors.Is(err, service.ErrNotFound):
 		notFound(w)
 	case err != nil:
 		fail(w, r, "set enabled", err)
+	case backTo != "":
+		http.Redirect(w, r, backTo, http.StatusSeeOther)
 	default:
 		backToList(w, r, "")
 	}
@@ -389,7 +392,12 @@ func (s *server) toggle(enabled bool) http.HandlerFunc {
 		if !parseForm(w, r) {
 			return
 		}
-		s.setEnabled(w, r, []int64{id}, enabled)
+		// The job page asks to come back to itself; any other value means the list.
+		backTo := ""
+		if r.PostForm.Get("return") == fmt.Sprintf("/jobs/%d", id) {
+			backTo = r.PostForm.Get("return")
+		}
+		s.setEnabled(w, r, []int64{id}, enabled, backTo)
 	}
 }
 
@@ -419,7 +427,7 @@ func (s *server) bulk(w http.ResponseWriter, r *http.Request) {
 		backToList(w, r, "")
 		return
 	}
-	s.setEnabled(w, r, ids, enabled)
+	s.setEnabled(w, r, ids, enabled, "")
 }
 
 func (s *server) runNow(w http.ResponseWriter, r *http.Request) {

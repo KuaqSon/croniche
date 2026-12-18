@@ -276,3 +276,25 @@ func TestJobRoutesNeedPOST(t *testing.T) {
 		t.Fatalf("GET started a run")
 	}
 }
+
+func TestToggleReturnsToJobPage(t *testing.T) {
+	e := newEnv(t)
+	c := withCookie(e.login())
+	e.newJob("a")
+	e.newJob("b")
+	for _, tc := range []struct{ ret, want string }{
+		{"/jobs/1", "/jobs/1"},
+		{"/jobs/2", "/"},
+		{"https://evil.example/", "/"},
+		{"//evil.example/", "/"},
+		{"", "/"},
+	} {
+		w := e.do("POST", "/jobs/1/disable", url.Values{"return": {tc.ret}}, c)
+		if w.Code != 303 || location(w) != tc.want {
+			t.Fatalf("return %q: %d %q, want %q", tc.ret, w.Code, location(w), tc.want)
+		}
+	}
+	if body := e.do("GET", "/jobs/1", nil, c).Body.String(); !strings.Contains(body, `name="return" value="/jobs/1"`) {
+		t.Fatalf("job page lacks the return field")
+	}
+}
