@@ -44,7 +44,7 @@ croniche version
 
 ```sh
 install -d -o croniche -g croniche -m 0700 /var/lib/croniche
-sudo -u croniche /usr/local/bin/croniche admin -data /var/lib/croniche -username admin
+runuser -u croniche -- /usr/local/bin/croniche admin -data /var/lib/croniche -username admin
 ```
 
 **4. Start.** The runner starts on demand, when `serve` sends the first job to its socket.
@@ -52,7 +52,7 @@ sudo -u croniche /usr/local/bin/croniche admin -data /var/lib/croniche -username
 ```sh
 systemctl enable --now croniche-runner.socket croniche.service
 systemctl is-active croniche.service croniche-runner.socket
-curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:890/login
+curl -s --retry 5 --retry-connrefused -o /dev/null -w '%{http_code}\n' http://127.0.0.1:890/login
 ```
 
 Both units print `active` and curl prints `200`.
@@ -61,6 +61,7 @@ Both units print `active` and curl prints `200`.
 
 ```sh
 HOST=cron.example.com
+apt-get update
 apt-get install -y nginx certbot python3-certbot-nginx
 systemctl enable --now nginx
 certbot certonly --nginx -d "$HOST" --deploy-hook "systemctl reload nginx"
@@ -103,6 +104,8 @@ tar -C /var/lib -xzpf /root/croniche-backup.tar.gz
 systemctl start croniche.service
 ```
 
+On a new server, run the Install steps except `admin` first, then restore without the `mv`.
+
 A restore brings back everything as it was at backup time, including the old password and the sessions that were open then.
 
 ## MCP
@@ -114,6 +117,7 @@ Create a token on the **Tokens** page and choose its scope (`read`, `operate` or
 - All jobs run as the same user, so a job can read the environment, and therefore the secrets, of another job running at the same time ([ADR 0001](../../docs/decisions/0001-separate-job-runner-user.md)). Jobs cannot read `/var/lib/croniche`, connect to the runner socket, or attach to the runner process.
 - Jobs never run as root. Isolation is lost if the job user has sudo or is in the `docker` group.
 - Anyone who logs in to the web UI can run commands as the job user. Use a long password.
+- Any local process, jobs included, can connect to `127.0.0.1:890` directly and send its own `X-Forwarded-For`, which bypasses the per-IP login limit. This is an accepted limit: the 12-character password minimum makes brute force impractical.
 - If the disk fills up, `serve` may fail to start. Free space (old run logs in `/var/lib/croniche/logs`, `journalctl --vacuum-size=200M`), then run `systemctl start croniche.service`.
 - Failed logins are limited per client address, which nginx passes in `X-Forwarded-For`. Behind a proxy such as Cloudflare, nginx sees the proxy's address, so every visitor shares one counter and five failures lock everyone out for 15 minutes. Configure nginx's `real_ip` module with the proxy's address ranges before putting Croniche behind one.
 
@@ -126,7 +130,7 @@ journalctl -u croniche -u croniche-runner
 ```
 
 - **`port 890: ... address already in use`**: another process holds the port. `ss -ltnp 'sport = :890'` shows which. **`permission denied`** on the port means the unit lost `AmbientCapabilities=CAP_NET_BIND_SERVICE`.
-- **`/var/lib/croniche is owned by uid N; run this command as the user that owns it`**: the directory or its files were created by another user, usually root running `admin` without `sudo -u croniche`. Fix with `chown -R croniche:croniche /var/lib/croniche`.
+- **`/var/lib/croniche is owned by uid N; run this command as the user that owns it`**: the directory or its files were created by another user, usually root running `admin` without `runuser -u croniche --`. Fix with `chown -R croniche:croniche /var/lib/croniche`.
 - **`the data directory is in use; stop "croniche serve" first`**: run `systemctl stop croniche.service` before `admin`, and start it again afterwards.
 - **`encrypted data exists ... but the key cannot be loaded`**: `secret.key` is missing or unreadable while secret variables or a Telegram token are stored. Restore the key from a backup. `serve` refuses to create a new key, because it could not decrypt the stored secrets.
 - **Runs fail because the runner cannot be reached**: `ls -l /run/croniche/runner.sock` must show `root croniche` and `srw-rw----`, and `systemctl status croniche-runner.socket` must be active.

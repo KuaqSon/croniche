@@ -1,7 +1,7 @@
 # 0001. Run jobs in a separate runner process under its own user
 
 - Date: 2026-12-16
-- Status: Accepted
+- Status: Accepted; socket ownership superseded by 0007
 
 ## Context
 

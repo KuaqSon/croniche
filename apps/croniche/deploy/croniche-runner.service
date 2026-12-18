@@ -1,7 +1,8 @@
 # Runs jobs. Started on demand by croniche-runner.socket (fd 3).
 # User=: set this to the user that owns what the jobs manage. Never root.
 # KillMode=mixed: stop sends SIGTERM to the runner only, which stops its jobs
-# itself; whatever is left gets SIGKILL when TimeoutStopSec runs out.
+# itself; whatever is left when the runner exits, or after TimeoutStopSec,
+# gets SIGKILL.
 # No MemoryMax: jobs live in this unit's cgroup, so a limit would count them.
 
 [Unit]

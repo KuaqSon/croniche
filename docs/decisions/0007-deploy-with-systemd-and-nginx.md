@@ -13,10 +13,10 @@ Jobs run arbitrary commands as the job user. While `serve` is stopped or restart
 
 - **Three systemd units** in `apps/croniche/deploy/`:
   - `croniche-runner.socket` owns `/run/croniche/runner.sock`, `root:croniche`, mode `0660`, in a `0750` directory that the unit hands to group `croniche`. Only `serve` (and root) can connect; the job user is not in the group.
-  - `croniche-runner.service` runs `croniche runner` as the job user (`deploy` in the examples), started on demand by the socket (fd 3). `KillMode=mixed` lets the runner stop its own jobs before systemd kills what is left. It has no `MemoryMax`, because jobs share its cgroup.
+  - `croniche-runner.service` runs `croniche runner` as the job user (`deploy` in the examples), started on demand by the socket (fd 3). `KillMode=mixed` sends `SIGTERM` to the runner only, so it stops its own jobs; whatever is left when the runner exits, or after `TimeoutStopSec`, gets `SIGKILL`. It has no `MemoryMax`, because jobs share its cgroup.
   - `croniche.service` runs `croniche serve` as `croniche`, with its data in `StateDirectory=croniche` (`/var/lib/croniche`, `0700`), `MemoryMax=256M`, and sandboxing (`NoNewPrivileges`, `ProtectSystem=strict`, `ProtectHome`, `PrivateTmp`).
 - **HTTP on `127.0.0.1:890`.** A port below 1024 cannot be bound by the job user (with the default `net.ipv4.ip_unprivileged_port_start=1024`); `serve` gets only `CAP_NET_BIND_SERVICE`, as both its ambient and bounding set.
-- **nginx terminates TLS**, redirects HTTP to HTTPS with 301, sends HSTS (`max-age=31536000`), sets `Host`, and overwrites `X-Forwarded-For` with `$remote_addr` instead of appending, so a client cannot choose the address its failed logins count against. A commented variant listens on `127.0.0.1:4443` with `proxy_protocol` for hosts that split 443 by SNI. certbot provides the certificate.
+- **nginx terminates TLS**, redirects HTTP to HTTPS with 301, sends HSTS (`max-age=31536000`), sets `Host`, and overwrites `X-Forwarded-For` with `$remote_addr` instead of appending, so a remote client cannot choose the address its failed logins count against. Local processes, jobs included, can still connect to `127.0.0.1:890` directly and send their own `X-Forwarded-For`, bypassing the per-IP limit; this is accepted, because the 12-character password minimum keeps brute force impractical. A commented variant listens on `127.0.0.1:4443` with `proxy_protocol` for hosts that split 443 by SNI. certbot provides the certificate.
 
 This changes one detail of [0001](0001-separate-job-runner-user.md): the socket is `root:croniche 0660` rather than `croniche 0600`. The guarantee is the same: `serve` can connect and jobs cannot. A root-owned socket cannot be removed or re-moded by `serve`.
 
@@ -39,5 +39,6 @@ Harder:
 
 - Port 890 must be free on loopback, and `ip_unprivileged_port_start` must stay at 1024 (containers often lower it to 0).
 - Behind another proxy such as Cloudflare, nginx sees the proxy's address, and every visitor shares one login counter until nginx's `real_ip` module is configured.
-- Restarting `croniche-runner` interrupts running jobs, and stopping it sends `SIGKILL` to jobs still alive after `TimeoutStopSec=30`.
+- Restarting `croniche-runner` interrupts running jobs; processes still alive when the runner exits, or after `TimeoutStopSec=30`, get `SIGKILL`.
+- Any local process can bypass the per-IP login limit by talking to port 890 directly (see above).
 - The install depends on systemd and nginx; other init systems or proxies need their own equivalents.
