@@ -817,3 +817,39 @@ func TestJobTotalSize(t *testing.T) {
 		t.Fatalf("calls=%d run=%+v", f.count(), r)
 	}
 }
+
+func TestGetRun(t *testing.T) {
+	s := newTestService(t)
+	j := mustJob(t, s, "j")
+	withRunner(s, nil)
+	id, err := s.RunNow(ctx, actor, j.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settle(s)
+	got, err := s.GetRun(ctx, id)
+	if err != nil || got.ID != id || got.JobID != j.ID || got.Trigger != "manual" || got.FinishedAt == nil || got.ExitCode == nil {
+		t.Fatalf("GetRun = %+v, %v", got, err)
+	}
+	if _, err := s.GetRun(ctx, id+99); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestLatestRuns(t *testing.T) {
+	s := newTestService(t)
+	a, b := mustJob(t, s, "a"), mustJob(t, s, "b")
+	withRunner(s, nil)
+	var last int64
+	for i := 0; i < 3; i++ {
+		last, _ = s.RunNow(ctx, actor, a.ID)
+		settle(s)
+	}
+	got, err := s.LatestRuns(ctx, []int64{a.ID, b.ID})
+	if err != nil || len(got) != 1 || got[a.ID].ID != last {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+	if got, err = s.LatestRuns(ctx, nil); err != nil || len(got) != 0 {
+		t.Fatalf("empty: %+v, %v", got, err)
+	}
+}

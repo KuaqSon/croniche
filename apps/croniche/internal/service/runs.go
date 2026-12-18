@@ -451,12 +451,72 @@ func (s *Service) RecordMissed(ctx context.Context) error {
 	})
 }
 
+const runCols = `id,job_id,trigger,status,reason,scheduled_at,started_at,finished_at,exit_code,missed_count,log_bytes`
+
+func scanRun(sc interface{ Scan(...any) error }) (Run, error) {
+	var r Run
+	var sched, fin, exit sql.NullInt64
+	var started int64
+	if err := sc.Scan(&r.ID, &r.JobID, &r.Trigger, &r.Status, &r.Reason, &sched, &started, &fin, &exit, &r.MissedCount, &r.LogBytes); err != nil {
+		return Run{}, err
+	}
+	r.StartedAt = fromMS(started)
+	if sched.Valid {
+		t := fromMS(sched.Int64)
+		r.ScheduledAt = &t
+	}
+	if fin.Valid {
+		t := fromMS(fin.Int64)
+		r.FinishedAt = &t
+	}
+	if exit.Valid {
+		e := int(exit.Int64)
+		r.ExitCode = &e
+	}
+	return r, nil
+}
+
+// GetRun returns one run, or ErrNotFound.
+func (s *Service) GetRun(ctx context.Context, id int64) (Run, error) {
+	r, err := scanRun(s.db.QueryRowContext(ctx, `SELECT `+runCols+` FROM runs WHERE id=?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Run{}, ErrNotFound
+	}
+	return r, err
+}
+
+// LatestRuns returns the newest run (largest id) of each given job; jobs that never ran are absent.
+func (s *Service) LatestRuns(ctx context.Context, jobIDs []int64) (map[int64]Run, error) {
+	out := map[int64]Run{}
+	if len(jobIDs) == 0 {
+		return out, nil
+	}
+	args := make([]any, len(jobIDs))
+	for i, id := range jobIDs {
+		args[i] = id
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT `+runCols+` FROM runs WHERE id IN
+		(SELECT MAX(id) FROM runs WHERE job_id IN (?`+strings.Repeat(",?", len(jobIDs)-1)+`) GROUP BY job_id)`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		r, err := scanRun(rows)
+		if err != nil {
+			return nil, err
+		}
+		out[r.JobID] = r
+	}
+	return out, rows.Err()
+}
+
 // ListRuns returns a job's runs, newest first; limit <= 0 means no limit.
 func (s *Service) ListRuns(ctx context.Context, jobID int64, limit, offset int) ([]Run, error) {
 	if limit <= 0 {
 		limit = -1
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id,job_id,trigger,status,reason,scheduled_at,started_at,finished_at,exit_code,missed_count,log_bytes
+	rows, err := s.db.QueryContext(ctx, `SELECT `+runCols+`
 		FROM runs WHERE job_id=? ORDER BY started_at DESC, id DESC LIMIT ? OFFSET ?`, jobID, limit, offset)
 	if err != nil {
 		return nil, err
@@ -464,24 +524,9 @@ func (s *Service) ListRuns(ctx context.Context, jobID int64, limit, offset int) 
 	defer rows.Close()
 	out := []Run{}
 	for rows.Next() {
-		var r Run
-		var sched, fin, exit sql.NullInt64
-		var started int64
-		if err := rows.Scan(&r.ID, &r.JobID, &r.Trigger, &r.Status, &r.Reason, &sched, &started, &fin, &exit, &r.MissedCount, &r.LogBytes); err != nil {
+		r, err := scanRun(rows)
+		if err != nil {
 			return nil, err
-		}
-		r.StartedAt = fromMS(started)
-		if sched.Valid {
-			t := fromMS(sched.Int64)
-			r.ScheduledAt = &t
-		}
-		if fin.Valid {
-			t := fromMS(fin.Int64)
-			r.FinishedAt = &t
-		}
-		if exit.Valid {
-			e := int(exit.Int64)
-			r.ExitCode = &e
 		}
 		out = append(out, r)
 	}

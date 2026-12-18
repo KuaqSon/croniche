@@ -275,3 +275,51 @@ func TestLoginRefusedWhenPasswordResetWhileHashing(t *testing.T) {
 		t.Fatalf("sessions = %d, audit changed: %v", n, allAudit(t, s) != before)
 	}
 }
+
+func TestChangePassword(t *testing.T) {
+	s := newAdmin(t)
+	const next = "another long password"
+	a, _, _ := s.Login(ctx, "admin", pw)
+	b, _, _ := s.Login(ctx, "admin", pw)
+	if err := s.ChangePassword(ctx, a, "wrong password!!", next); !errors.Is(err, ErrBadLogin) {
+		t.Fatalf("wrong current: %v", err)
+	}
+	wantInvalid(t, s.ChangePassword(ctx, a, pw, "short"), "password")
+	if _, err := s.Authenticate(ctx, b); err != nil {
+		t.Fatalf("session B died on failures: %v", err)
+	}
+	if err := s.ChangePassword(ctx, a, pw, next); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Authenticate(ctx, a); err != nil {
+		t.Fatalf("kept session: %v", err)
+	}
+	if _, err := s.Authenticate(ctx, b); !errors.Is(err, ErrNoSession) {
+		t.Fatalf("other session: %v", err)
+	}
+	if _, _, err := s.Login(ctx, "admin", next); err != nil {
+		t.Fatalf("new password: %v", err)
+	}
+	if _, _, err := s.Login(ctx, "admin", pw); !errors.Is(err, ErrBadLogin) {
+		t.Fatalf("old password: %v", err)
+	}
+	if n := auditCount(t, s, "user.password_change"); n != 1 {
+		t.Fatalf("audit rows = %d", n)
+	}
+	es, _ := s.ListAudit(ctx, AuditFilter{}, 0, 0)
+	var found bool
+	for _, e := range es {
+		if e.Action == "user.password_change" {
+			found = true
+			if e.ActorType != "user" || e.ActorID != 1 || e.After != `{"password_changed":true}` {
+				t.Fatalf("entry %+v", e)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("no entry")
+	}
+	if all := allAudit(t, s); strings.Contains(all, next) || strings.Contains(all, pw) {
+		t.Fatal("password in audit")
+	}
+}

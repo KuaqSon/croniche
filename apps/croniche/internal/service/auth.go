@@ -210,3 +210,48 @@ func (s *Service) Logout(ctx context.Context, token string) error {
 		return s.audit(tx, adminActor, "user.logout", adminTarget, nil, nil)
 	})
 }
+
+// ChangePassword replaces the password after checking the current one, and
+// ends every session except keepToken. ErrBadLogin means the current password is wrong.
+func (s *Service) ChangePassword(ctx context.Context, keepToken, current, next string) error {
+	if !validPassword(next) {
+		return invalid("password", "must be 12 to 1024 printable ASCII characters")
+	}
+	if len(current) > maxPasswordLn {
+		return ErrBadLogin
+	}
+	if err := s.acquireHash(ctx); err != nil {
+		return err
+	}
+	var stored, hash string
+	ok := false
+	err := s.db.QueryRowContext(ctx, `SELECT password_hash FROM users WHERE id=1`).Scan(&stored)
+	if err == nil {
+		if ok, err = verifyPassword(stored, current); err == nil && ok {
+			hash, err = hashPassword(next)
+		}
+	}
+	s.releaseHash()
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return ErrBadLogin
+	}
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		// The password may have been reset while this call was hashing.
+		res, err := tx.ExecContext(ctx, `UPDATE users SET password_hash=? WHERE id=1 AND password_hash=?`, hash, stored)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil {
+			return err
+		} else if n == 0 {
+			return ErrBadLogin
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE token_hash<>?`, tokenHash(keepToken)); err != nil {
+			return err
+		}
+		return s.audit(tx, adminActor, "user.password_change", adminTarget, nil, map[string]bool{"password_changed": true})
+	})
+}
