@@ -28,7 +28,7 @@ func TestVariableCRUD(t *testing.T) {
 	if strings.Contains(body, "eu-west-1") {
 		t.Fatal("list shows the value")
 	}
-	f := varForm("REGION", "plain", "")
+	f := varForm("REGION", "plain", "eu-west-1")
 	f.Set("description", "changed")
 	if w = e.do("POST", "/variables/1", f, c); w.Code != 303 {
 		t.Fatalf("update: %d %s", w.Code, w.Body)
@@ -71,12 +71,12 @@ func TestPlainValueShownOnEdit(t *testing.T) {
 	e := newEnv(t)
 	c := withCookie(e.login())
 	e.do("POST", "/variables", varForm("REGION", "plain", "eu-west-1"), c)
-	if w := e.do("GET", "/variables/1/edit", nil, c); !strings.Contains(w.Body.String(), ">eu-west-1</textarea>") {
+	if w := e.do("GET", "/variables/1/edit", nil, c); !strings.Contains(w.Body.String(), ">\neu-west-1</textarea>") {
 		t.Fatalf("edit page: %s", w.Body)
 	}
 	// a rejected plain form keeps what was typed
 	w := e.do("POST", "/variables", varForm("bad name", "plain", "typed-back"), c)
-	if w.Code != 422 || !strings.Contains(w.Body.String(), ">typed-back</textarea>") || !strings.Contains(w.Body.String(), "Name must match") {
+	if w.Code != 422 || !strings.Contains(w.Body.String(), ">\ntyped-back</textarea>") || !strings.Contains(w.Body.String(), "Name must match") {
 		t.Fatalf("422: %d %s", w.Code, w.Body)
 	}
 }
@@ -127,5 +127,36 @@ func TestVariableInUse(t *testing.T) {
 	}
 	if vs, _ := e.svc.ListVariables(t.Context()); len(vs) != 1 {
 		t.Fatal("variable was deleted")
+	}
+}
+
+func TestVariableEmptyValueOnUpdate(t *testing.T) {
+	e := newEnv(t)
+	c := withCookie(e.login())
+	e.do("POST", "/variables", varForm("REGION", "plain", "eu-west-1"), c)
+	e.do("POST", "/variables", varForm("TOKEN", "secret", "s3cr3t-value"), c)
+	if w := e.do("POST", "/variables/1", varForm("REGION", "plain", ""), c); w.Code != 303 {
+		t.Fatalf("plain clear: %d %s", w.Code, w.Body)
+	}
+	if vs, _ := e.svc.ListVariables(t.Context()); vs[0].Value != "" {
+		t.Fatalf("plain value not cleared: %+v", vs[0])
+	}
+	if w := e.do("POST", "/variables/2", varForm("TOKEN", "secret", ""), c); w.Code != 303 {
+		t.Fatalf("secret keep: %d %s", w.Code, w.Body)
+	}
+	if w := e.do("POST", "/variables/2", varForm("TOKEN", "plain", ""), c); w.Code != 422 {
+		t.Fatalf("secret to plain empty: %d", w.Code)
+	}
+	if w := e.do("POST", "/variables/1", varForm("REGION", "secret", ""), c); w.Code != 422 {
+		t.Fatalf("plain to secret empty: %d", w.Code)
+	}
+}
+
+func TestTextareaLeadingNewlineKept(t *testing.T) {
+	e := newEnv(t)
+	c := withCookie(e.login())
+	e.do("POST", "/variables", varForm("NL", "plain", "\nx"), c)
+	if w := e.do("GET", "/variables/1/edit", nil, c); !strings.Contains(w.Body.String(), ">\n\nx</textarea>") {
+		t.Fatalf("edit page: %s", w.Body)
 	}
 }

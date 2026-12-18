@@ -126,7 +126,7 @@ func (s *server) saveVariable(w http.ResponseWriter, r *http.Request, d variable
 	d.Name, d.Kind, d.Description = f.Get("name"), f.Get("kind"), f.Get("description")
 	value := strings.ReplaceAll(f.Get("value"), "\r\n", "\n")
 	in := service.VariableInput{Name: d.Name, Kind: d.Kind, Description: d.Description, Value: &value}
-	if d.ID != 0 && value == "" {
+	if d.StoredSecret && value == "" {
 		in.Value = nil
 	}
 	var err error

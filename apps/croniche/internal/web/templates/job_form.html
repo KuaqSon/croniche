@@ -23,7 +23,8 @@
 </div>
 <div class="grid gap-2">
 <label for="command" class="text-sm font-medium leading-none">Command</label>
-<textarea id="command" name="command" rows="8" required spellcheck="false" class="w-full rounded-md border border-input bg-transparent px-3 py-2 text-base shadow-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 md:text-sm dark:bg-input/30 min-h-32 font-mono"{{if index .Errors "command"}} aria-invalid="true" aria-describedby="command-error"{{end}}>{{.Command}}</textarea>
+<textarea id="command" name="command" rows="8" required spellcheck="false" class="w-full rounded-md border border-input bg-transparent px-3 py-2 text-base shadow-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 md:text-sm dark:bg-input/30 min-h-32 font-mono"{{if index .Errors "command"}} aria-invalid="true" aria-describedby="command-error"{{end}}>
+{{.Command}}</textarea>
 {{with index .Errors "command"}}<p id="command-error" class="text-sm text-destructive">{{.}}</p>{{end}}
 </div>
 <div class="grid gap-2">
@@ -34,7 +35,8 @@
 </div>
 <div class="grid gap-2">
 <label for="env" class="text-sm font-medium leading-none">Environment</label>
-<textarea id="env" name="env" rows="4" spellcheck="false" placeholder="KEY=VALUE" class="w-full rounded-md border border-input bg-transparent px-3 py-2 text-base shadow-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 md:text-sm dark:bg-input/30 min-h-16 font-mono"{{if index .Errors "env"}} aria-invalid="true" aria-describedby="env-error"{{end}}>{{.Env}}</textarea>
+<textarea id="env" name="env" rows="4" spellcheck="false" placeholder="KEY=VALUE" class="w-full rounded-md border border-input bg-transparent px-3 py-2 text-base shadow-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 md:text-sm dark:bg-input/30 min-h-16 font-mono"{{if index .Errors "env"}} aria-invalid="true" aria-describedby="env-error"{{end}}>
+{{.Env}}</textarea>
 <p class="text-sm text-muted-foreground">One KEY=VALUE per line.</p>
 {{with index .Errors "env"}}<p id="env-error" class="text-sm text-destructive">{{.}}</p>{{end}}
 </div>
