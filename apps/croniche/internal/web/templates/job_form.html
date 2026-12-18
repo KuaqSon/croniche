@@ -1,0 +1,73 @@
+{{define "schedule-preview"}}{{if .Error}}<p class="text-sm text-destructive">{{.Error}}</p>{{else if .Times}}<p class="text-xs text-muted-foreground">Next runs</p>
+<ul class="mt-1 grid gap-0.5 text-xs">{{range .Times}}<li>{{ts .}}</li>{{end}}</ul>{{end}}{{end}}
+{{template "top" .}}
+{{with .Data}}
+<h1 class="text-3xl font-bold tracking-tight">{{.Heading}}</h1>
+<form method="post" action="{{.Action}}" class="mt-6 grid max-w-2xl gap-6">
+<div class="grid gap-2">
+<label for="name" class="text-sm font-medium leading-none">Name</label>
+<input id="name" name="name" value="{{.Name}}" maxlength="200" required autofocus class="h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-base shadow-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 md:text-sm dark:bg-input/30"{{if index .Errors "name"}} aria-invalid="true" aria-describedby="name-error"{{end}}>
+{{with index .Errors "name"}}<p id="name-error" class="text-sm text-destructive">{{.}}</p>{{end}}
+</div>
+<div class="grid gap-2">
+<label for="schedule" class="text-sm font-medium leading-none">Schedule</label>
+<input id="schedule" name="schedule" value="{{.Schedule}}" required autocomplete="off" spellcheck="false" class="h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-base shadow-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 md:text-sm dark:bg-input/30 font-mono"{{if index .Errors "schedule"}} aria-invalid="true" aria-describedby="schedule-error"{{end}}>
+<p class="text-sm text-muted-foreground">5 fields or @hourly/@daily&hellip;</p>
+{{with index .Errors "schedule"}}<p id="schedule-error" class="text-sm text-destructive">{{.}}</p>{{end}}
+<div id="preview" aria-live="polite">{{template "schedule-preview" .Preview}}</div>
+</div>
+<div class="grid gap-2">
+<label for="timezone" class="text-sm font-medium leading-none">Timezone</label>
+<input id="timezone" name="timezone" value="{{.Timezone}}" required autocomplete="off" spellcheck="false" class="h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-base shadow-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 md:text-sm dark:bg-input/30"{{if index .Errors "timezone"}} aria-invalid="true" aria-describedby="timezone-error"{{end}}>
+{{with index .Errors "timezone"}}<p id="timezone-error" class="text-sm text-destructive">{{.}}</p>{{end}}
+</div>
+<div class="grid gap-2">
+<label for="command" class="text-sm font-medium leading-none">Command</label>
+<textarea id="command" name="command" rows="8" required spellcheck="false" class="w-full rounded-md border border-input bg-transparent px-3 py-2 text-base shadow-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 md:text-sm dark:bg-input/30 min-h-32 font-mono"{{if index .Errors "command"}} aria-invalid="true" aria-describedby="command-error"{{end}}>{{.Command}}</textarea>
+{{with index .Errors "command"}}<p id="command-error" class="text-sm text-destructive">{{.}}</p>{{end}}
+</div>
+<div class="grid gap-2">
+<label for="workdir" class="text-sm font-medium leading-none">Working directory</label>
+<input id="workdir" name="workdir" value="{{.Workdir}}" autocomplete="off" spellcheck="false" placeholder="/" class="h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-base shadow-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 md:text-sm dark:bg-input/30 font-mono"{{if index .Errors "workdir"}} aria-invalid="true" aria-describedby="workdir-error"{{end}}>
+<p class="text-sm text-muted-foreground">Absolute path. Leave empty for the default.</p>
+{{with index .Errors "workdir"}}<p id="workdir-error" class="text-sm text-destructive">{{.}}</p>{{end}}
+</div>
+<div class="grid gap-2">
+<label for="env" class="text-sm font-medium leading-none">Environment</label>
+<textarea id="env" name="env" rows="4" spellcheck="false" placeholder="KEY=VALUE" class="w-full rounded-md border border-input bg-transparent px-3 py-2 text-base shadow-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 md:text-sm dark:bg-input/30 min-h-16 font-mono"{{if index .Errors "env"}} aria-invalid="true" aria-describedby="env-error"{{end}}>{{.Env}}</textarea>
+<p class="text-sm text-muted-foreground">One KEY=VALUE per line.</p>
+{{with index .Errors "env"}}<p id="env-error" class="text-sm text-destructive">{{.}}</p>{{end}}
+</div>
+<div class="grid gap-2">
+<label for="timeout_sec" class="text-sm font-medium leading-none">Timeout (seconds)</label>
+<input id="timeout_sec" name="timeout_sec" value="{{.Timeout}}" inputmode="numeric" required autocomplete="off" class="h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-base shadow-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 md:text-sm dark:bg-input/30"{{if index .Errors "timeout_sec"}} aria-invalid="true" aria-describedby="timeout_sec-error"{{end}}>
+{{with index .Errors "timeout_sec"}}<p id="timeout_sec-error" class="text-sm text-destructive">{{.}}</p>{{end}}
+</div>
+<div class="flex items-center gap-2">
+<input id="enabled" name="enabled" value="1" type="checkbox"{{if .Enabled}} checked{{end}} class="size-4 rounded-[4px] border border-input accent-primary">
+<label for="enabled" class="text-sm font-medium leading-none">Enabled</label>
+</div>
+<fieldset class="grid gap-3">
+<legend class="mb-1 text-sm font-medium leading-none">Variables</legend>
+{{range .Variables}}
+<div class="flex items-center gap-3">
+<input id="variable-{{.ID}}" name="variable_id" value="{{.ID}}" type="checkbox"{{if index $.Data.Selected .ID}} checked{{end}} class="size-4 rounded-[4px] border border-input accent-primary">
+<label for="variable-{{.ID}}" class="flex flex-wrap items-center gap-2 text-sm"><span class="font-mono">{{.Name}}</span><span class="inline-flex items-center rounded-md border px-2 py-0.5 text-xs font-medium text-foreground">{{.Kind}}</span>{{if .Description}}<span class="text-muted-foreground">{{.Description}}</span>{{end}}</label>
+</div>
+{{else}}
+<p class="text-sm text-muted-foreground">No variables yet. <a href="/variables" class="underline underline-offset-4">Create one</a>.</p>
+{{end}}
+{{with index .Errors "variable_ids"}}<p class="text-sm text-destructive">{{.}}</p>{{end}}
+</fieldset>
+<div class="flex items-center gap-2">
+<button type="submit" class="inline-flex items-center justify-center gap-1.5 rounded-md text-sm font-medium whitespace-nowrap outline-none transition-all focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 h-9 gap-2 bg-primary px-4 py-2 text-primary-foreground hover:bg-primary/90">Save</button>
+<a href="/" class="inline-flex items-center justify-center gap-1.5 rounded-md text-sm font-medium whitespace-nowrap outline-none transition-all focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 h-9 px-4 py-2 hover:bg-accent hover:text-accent-foreground">Cancel</a>
+</div>
+</form>
+{{if .ID}}
+<form method="post" action="/jobs/{{.ID}}/delete" data-confirm="Delete job {{.Name}}? Its history and logs are deleted too." class="mt-10 max-w-2xl border-t pt-6">
+<button type="submit" class="inline-flex items-center justify-center gap-1.5 rounded-md text-sm font-medium whitespace-nowrap outline-none transition-all focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 h-9 gap-2 bg-destructive px-4 py-2 text-white hover:bg-destructive/90">{{template "icon-trash-2"}}Delete job</button>
+</form>
+{{end}}
+{{end}}
+{{template "bottom" .}}

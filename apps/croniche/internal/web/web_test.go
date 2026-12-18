@@ -52,9 +52,13 @@ type env struct {
 	h   http.Handler
 	clk *clock
 	st  *store.Store
+	svc *service.Service
 }
 
-func newEnv(t *testing.T) *env {
+func newEnv(t *testing.T) *env { return newEnvRunner(t, nil) }
+
+// newEnvRunner is newEnv with a job runner; nil means none.
+func newEnvRunner(t *testing.T, r service.Runner) *env {
 	t.Helper()
 	st, err := store.Open(t.TempDir())
 	if err != nil {
@@ -66,11 +70,11 @@ func newEnv(t *testing.T) *env {
 		t.Fatal(err)
 	}
 	clk := &clock{t: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)}
-	svc := service.New(service.Config{Store: st, Box: box, Now: clk.Now})
+	svc := service.New(service.Config{Store: st, Box: box, Runner: r, Now: clk.Now})
 	if _, err := svc.SetAdmin(t.Context(), adminName, adminPass); err != nil {
 		t.Fatal(err)
 	}
-	return &env{t: t, h: New(svc, clk.Now), clk: clk, st: st}
+	return &env{t: t, h: New(svc, clk.Now), clk: clk, st: st, svc: svc}
 }
 
 // do sends a request and checks the security headers every response must carry.

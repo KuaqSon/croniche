@@ -1,8 +1,64 @@
+{{define "status-badge"}}{{if eq . "success"}}<span class="inline-flex items-center rounded-md border px-2 py-0.5 text-xs font-medium text-foreground">{{.}}</span>{{else if or (eq . "failed") (eq . "timeout") (eq . "interrupted")}}<span class="inline-flex items-center rounded-md border border-transparent bg-destructive px-2 py-0.5 text-xs font-medium text-white">{{.}}</span>{{else if eq . "running"}}<span class="inline-flex items-center rounded-md border border-transparent bg-primary px-2 py-0.5 text-xs font-medium text-primary-foreground">{{.}}</span>{{else}}<span class="inline-flex items-center rounded-md border border-transparent bg-secondary px-2 py-0.5 text-xs font-medium text-secondary-foreground">{{.}}</span>{{end}}{{end}}
 {{template "top" .}}
+<div class="flex items-center justify-between gap-4">
 <h1 class="text-3xl font-bold tracking-tight">Jobs</h1>
+<a href="/jobs/new" class="inline-flex items-center justify-center gap-1.5 rounded-md text-sm font-medium whitespace-nowrap outline-none transition-all focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 h-9 gap-2 bg-primary px-4 py-2 text-primary-foreground hover:bg-primary/90">{{template "icon-plus"}}New job</a>
+</div>
+{{with .Data}}
+{{if .Error}}<p role="alert" class="mt-6 rounded-md border border-destructive/50 px-3 py-2 text-sm text-destructive">{{.Error}}</p>{{end}}
+{{if .Rows}}
+<form method="post" action="/jobs/bulk" class="mt-6 grid gap-4">
+<input type="hidden" name="page" value="{{.Page}}">
+<div class="flex items-center gap-2">
+<button type="submit" name="action" value="enable" class="inline-flex items-center justify-center gap-1.5 rounded-md text-sm font-medium whitespace-nowrap outline-none transition-all focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 h-8 border bg-background px-3 shadow-xs hover:bg-accent hover:text-accent-foreground dark:border-input dark:bg-input/30">Enable</button>
+<button type="submit" name="action" value="disable" class="inline-flex items-center justify-center gap-1.5 rounded-md text-sm font-medium whitespace-nowrap outline-none transition-all focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 h-8 border bg-background px-3 shadow-xs hover:bg-accent hover:text-accent-foreground dark:border-input dark:bg-input/30">Disable</button>
+<span class="text-xs text-muted-foreground">Applies to the selected jobs</span>
+</div>
+<div class="overflow-x-auto rounded-md border">
+<table class="w-full text-sm">
+<thead>
+<tr class="border-b">
+<th class="h-10 w-10 px-2 text-left font-medium text-muted-foreground"><input type="checkbox" data-select-all aria-label="Select all jobs" class="size-4 rounded-[4px] border border-input accent-primary"></th>
+<th class="h-10 px-2 text-left font-medium text-muted-foreground">Name</th>
+<th class="h-10 px-2 text-left font-medium text-muted-foreground">Schedule</th>
+<th class="h-10 px-2 text-left font-medium text-muted-foreground">Last run</th>
+<th class="h-10 px-2 text-left font-medium text-muted-foreground">Next run</th>
+<th class="h-10 px-2 text-left font-medium text-muted-foreground">Enabled</th>
+<th class="h-10 w-10 px-2"><span class="sr-only">Actions</span></th>
+</tr>
+</thead>
+<tbody>
+{{range .Rows}}
+<tr class="border-b last:border-b-0 hover:bg-muted/50">
+<td class="p-2"><input type="checkbox" name="id" value="{{.ID}}" aria-label="Select {{.Name}}" class="size-4 rounded-[4px] border border-input accent-primary"></td>
+<td class="p-2"><a href="/jobs/{{.ID}}" class="rounded-sm font-medium outline-none hover:underline focus-visible:ring-[3px] focus-visible:ring-ring/50">{{.Name}}</a></td>
+<td class="p-2 font-mono text-xs">{{.Schedule}} <span class="text-muted-foreground">{{.Timezone}}</span></td>
+<td class="p-2 whitespace-nowrap">{{with .Last}}{{template "status-badge" .Status}} <span class="text-xs text-muted-foreground">{{ts .StartedAt}}</span>{{else}}<span class="text-muted-foreground">Never</span>{{end}}</td>
+<td class="p-2 whitespace-nowrap">{{if not .Enabled}}<span class="text-muted-foreground">Disabled</span>{{else if .Next}}{{.Next}}{{else}}<span class="text-muted-foreground">&mdash;</span>{{end}}</td>
+<td class="p-2">
+{{if .Enabled}}<button type="submit" formaction="/jobs/{{.ID}}/disable" role="switch" aria-checked="true" aria-label="Disable {{.Name}}" class="inline-flex h-[1.15rem] w-8 items-center rounded-full border border-transparent bg-primary shadow-xs outline-none transition-all focus-visible:ring-[3px] focus-visible:ring-ring/50"><span class="block size-4 translate-x-[calc(100%-2px)] rounded-full bg-background transition-transform"></span></button>
+{{else}}<button type="submit" formaction="/jobs/{{.ID}}/enable" role="switch" aria-checked="false" aria-label="Enable {{.Name}}" class="inline-flex h-[1.15rem] w-8 items-center rounded-full border border-transparent bg-input shadow-xs outline-none transition-all focus-visible:ring-[3px] focus-visible:ring-ring/50"><span class="block size-4 translate-x-0 rounded-full bg-background transition-transform"></span></button>{{end}}
+</td>
+<td class="p-2"><button type="submit" formaction="/jobs/{{.ID}}/run" aria-label="Run {{.Name}} now" class="inline-flex items-center justify-center gap-1.5 rounded-md text-sm font-medium whitespace-nowrap outline-none transition-all focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 size-8 hover:bg-accent hover:text-accent-foreground">{{template "icon-play"}}</button></td>
+</tr>
+{{end}}
+</tbody>
+</table>
+</div>
+</form>
+{{if or .HasPrev .HasNext}}
+<nav class="mt-4 flex items-center justify-end gap-2" aria-label="Pagination">
+<span class="mr-2 text-sm text-muted-foreground">Page {{.Page}}</span>
+{{if .HasPrev}}<a href="?page={{.Prev}}" class="inline-flex items-center justify-center gap-1.5 rounded-md text-sm font-medium whitespace-nowrap outline-none transition-all focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 h-8 border bg-background px-3 shadow-xs hover:bg-accent hover:text-accent-foreground dark:border-input dark:bg-input/30">{{template "icon-chevron-left"}}Previous</a>{{end}}
+{{if .HasNext}}<a href="?page={{.More}}" class="inline-flex items-center justify-center gap-1.5 rounded-md text-sm font-medium whitespace-nowrap outline-none transition-all focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 h-8 border bg-background px-3 shadow-xs hover:bg-accent hover:text-accent-foreground dark:border-input dark:bg-input/30">Next{{template "icon-chevron-right"}}</a>{{end}}
+</nav>
+{{end}}
+{{else}}
 <div class="mt-6 flex flex-col items-center gap-2 rounded-xl border bg-card px-6 py-16 text-center text-card-foreground shadow-sm">
 <div class="flex size-10 items-center justify-center rounded-lg bg-muted text-muted-foreground">{{template "icon-clock"}}</div>
 <h2 class="font-medium">No jobs yet</h2>
-<p class="text-sm text-muted-foreground">Jobs you create will show up here.</p>
+<p class="text-sm text-muted-foreground">Create your first job to run a command on a schedule.</p>
 </div>
+{{end}}
+{{end}}
 {{template "bottom" .}}

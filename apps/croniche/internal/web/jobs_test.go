@@ -1,0 +1,258 @@
+package web
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net/url"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/KuaqSon/croniche/apps/croniche/internal/runner"
+	"github.com/KuaqSon/croniche/apps/croniche/internal/service"
+)
+
+var user1 = service.Actor{Type: "user", ID: 1}
+
+type fakeRunner struct{ block chan struct{} }
+
+func (f fakeRunner) Run(ctx context.Context, _ runner.Request, out io.Writer) (runner.Result, error) {
+	if f.block != nil {
+		select {
+		case <-f.block:
+		case <-ctx.Done():
+		}
+	}
+	io.WriteString(out, "hi\n")
+	return runner.Result{}, nil
+}
+
+func jobForm(name string) url.Values {
+	return url.Values{"name": {name}, "schedule": {"*/5 * * * *"}, "timezone": {"UTC"}, "command": {"echo hi"},
+		"timeout_sec": {"60"}, "enabled": {"1"}}
+}
+
+func (e *env) newJob(name string) service.Job {
+	e.t.Helper()
+	j, err := e.svc.CreateJob(e.t.Context(), user1, service.JobInput{Name: name, Schedule: "0 12 * * *", Timezone: "UTC",
+		Command: "true", TimeoutSec: 60, Enabled: true})
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return j
+}
+
+func TestJobCreateEditDelete(t *testing.T) {
+	e := newEnv(t)
+	c := withCookie(e.login())
+	w := e.do("POST", "/jobs", jobForm("backup"), c)
+	if w.Code != 303 || location(w) != "/jobs/1" {
+		t.Fatalf("create: %d %q %s", w.Code, location(w), w.Body)
+	}
+	if a, _ := e.svc.ListAudit(t.Context(), service.AuditFilter{Target: "job:1"}, 0, 0); len(a) != 1 || a[0].Action != "job.create" || a[0].ActorType != "user" || a[0].ActorID != 1 {
+		t.Fatalf("audit: %+v", a)
+	}
+	if w = e.do("GET", "/jobs/1/edit", nil, c); w.Code != 200 || !strings.Contains(w.Body.String(), `value="backup"`) {
+		t.Fatalf("edit page: %d %s", w.Code, w.Body)
+	}
+	if w = e.do("POST", "/jobs/1", jobForm("backup2"), c); w.Code != 303 || location(w) != "/jobs/1" {
+		t.Fatalf("update: %d %q", w.Code, location(w))
+	}
+	if j, _ := e.svc.GetJob(t.Context(), 1); j.Name != "backup2" {
+		t.Fatalf("name %q", j.Name)
+	}
+	if w = e.do("POST", "/jobs/1/delete", nil, c); w.Code != 303 || location(w) != "/" {
+		t.Fatalf("delete: %d %q", w.Code, location(w))
+	}
+	if _, err := e.svc.GetJob(t.Context(), 1); err == nil || err != service.ErrNotFound {
+		t.Fatalf("GetJob after delete: %v", err)
+	}
+	for _, p := range []string{"/jobs/1/edit", "/jobs/x/edit"} {
+		if w = e.do("GET", p, nil, c); w.Code != 404 {
+			t.Errorf("GET %s = %d", p, w.Code)
+		}
+	}
+	if w = e.do("POST", "/jobs/1", jobForm("x"), c); w.Code != 404 {
+		t.Errorf("update missing = %d", w.Code)
+	}
+}
+
+func TestJobFormValidation(t *testing.T) {
+	e := newEnv(t)
+	c := withCookie(e.login())
+	e.newJob("taken")
+	cases := []struct {
+		name string
+		mod  func(url.Values)
+		want string
+	}{
+		{"schedule", func(v url.Values) { v.Set("schedule", "bad") }, "is not a supported cron schedule"},
+		{"env", func(v url.Values) { v.Set("env", "NOEQUALS") }, "line 1: expected KEY=VALUE"},
+		{"name", func(v url.Values) { v.Set("name", "taken") }, "already exists"},
+		{"timeout", func(v url.Values) { v.Set("timeout_sec", "abc") }, "must be a whole number"},
+		{"empty env name", func(v url.Values) { v.Set("env", "=x") }, "invalid variable name"},
+	}
+	for _, tc := range cases {
+		v := jobForm("fresh")
+		v.Set("command", "echo <kept>")
+		tc.mod(v)
+		w := e.do("POST", "/jobs", v, c)
+		body := w.Body.String()
+		if w.Code != 422 || !strings.Contains(body, tc.want) || !strings.Contains(body, "echo &lt;kept&gt;") {
+			t.Errorf("%s: %d, want %q and kept command in %s", tc.name, w.Code, tc.want, body)
+		}
+	}
+	if jobs, _ := e.svc.ListJobs(t.Context(), 0, 0); len(jobs) != 1 {
+		t.Errorf("%d jobs", len(jobs))
+	}
+}
+
+func TestParseEnv(t *testing.T) {
+	got, err := parseEnv("A=1\r\nB=x=y\r\n\r\n")
+	if err != nil || !reflect.DeepEqual(got, map[string]string{"A": "1", "B": "x=y"}) {
+		t.Fatalf("%v %v", got, err)
+	}
+	_, err = parseEnv("A=1\nbad")
+	if ve, ok := err.(*service.ValidationError); !ok || ve.Field != "env" || ve.Message != "line 2: expected KEY=VALUE" {
+		t.Fatalf("%#v", err)
+	}
+	if got, err := parseEnv(""); err != nil || len(got) != 0 {
+		t.Fatalf("%v %v", got, err)
+	}
+	if s := formatEnv(map[string]string{"B": "2", "A": "1"}); s != "A=1\nB=2" {
+		t.Fatalf("%q", s)
+	}
+}
+
+func TestJobListShowsStateAndPages(t *testing.T) {
+	e := newEnvRunner(t, fakeRunner{})
+	c := withCookie(e.login())
+	if w := e.do("GET", "/", nil, c); !strings.Contains(w.Body.String(), "No jobs yet") || !strings.Contains(w.Body.String(), `href="/jobs/new"`) {
+		t.Fatalf("empty: %s", w.Body)
+	}
+	for i := range 51 {
+		e.newJob(fmt.Sprintf("job%02d", i))
+	}
+	w := e.do("GET", "/", nil, c)
+	if n := strings.Count(w.Body.String(), `name="id"`); n != 50 || !strings.Contains(w.Body.String(), `?page=2`) {
+		t.Fatalf("page 1: %d rows, body %s", n, w.Body)
+	}
+	w = e.do("GET", "/?page=2", nil, c)
+	if n := strings.Count(w.Body.String(), `name="id"`); n != 1 || !strings.Contains(w.Body.String(), "job50") || !strings.Contains(w.Body.String(), `?page=1`) {
+		t.Fatalf("page 2: %d rows", n)
+	}
+
+	// state: a finished run, a disabled job, and a next run in the job's zone
+	e = newEnvRunner(t, fakeRunner{})
+	c = withCookie(e.login())
+	j := e.newJob("ran")
+	_, err := e.svc.CreateJob(t.Context(), user1, service.JobInput{Name: "tokyo", Schedule: "0 12 * * *", Timezone: "Asia/Tokyo",
+		Command: "true", TimeoutSec: 60, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	off := e.newJob("off")
+	if err := e.svc.SetEnabled(t.Context(), user1, []int64{off.ID}, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.RunNow(t.Context(), user1, j.ID); err != nil {
+		t.Fatal(err)
+	}
+	e.svc.Shutdown() // waits for the run to finish
+	body := e.do("GET", "/", nil, c).Body.String()
+	for _, want := range []string{"success", "Disabled", "2026-01-03 12:00 JST", "2026-01-02 12:00 UTC"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("list lacks %q", want)
+		}
+	}
+}
+
+func TestJobToggleBulkRun(t *testing.T) {
+	e := newEnvRunner(t, fakeRunner{})
+	c := withCookie(e.login())
+	a, b := e.newJob("a"), e.newJob("b")
+	enabled := func(id int64) bool { j, _ := e.svc.GetJob(t.Context(), id); return j.Enabled }
+
+	if w := e.do("POST", fmt.Sprintf("/jobs/%d/disable", a.ID), nil, c); w.Code != 303 || location(w) != "/" || enabled(a.ID) {
+		t.Fatalf("disable: %d %q", w.Code, location(w))
+	}
+	if w := e.do("POST", fmt.Sprintf("/jobs/%d/enable", a.ID), nil, c); w.Code != 303 || !enabled(a.ID) {
+		t.Fatalf("enable: %d", w.Code)
+	}
+	if w := e.do("POST", "/jobs/99/enable", nil, c); w.Code != 404 {
+		t.Fatalf("enable missing: %d", w.Code)
+	}
+	if w := e.do("POST", "/jobs/bulk", url.Values{"action": {"disable"}, "id": {"1", "2"}}, c); w.Code != 303 || enabled(a.ID) || enabled(b.ID) {
+		t.Fatalf("bulk disable: %d", w.Code)
+	}
+	if w := e.do("POST", "/jobs/bulk", url.Values{"action": {"enable"}, "id": {"1", "77"}}, c); w.Code != 404 || enabled(a.ID) {
+		t.Fatalf("bulk unknown id: %d", w.Code)
+	}
+	if w := e.do("POST", "/jobs/bulk", url.Values{"action": {"explode"}, "id": {"1"}}, c); w.Code != 400 {
+		t.Fatalf("bulk bad action: %d", w.Code)
+	}
+	if w := e.do("POST", "/jobs/bulk", url.Values{"action": {"enable"}, "id": {"x"}}, c); w.Code != 404 {
+		t.Fatalf("bulk bad id: %d", w.Code)
+	}
+	w := e.do("POST", fmt.Sprintf("/jobs/%d/run", a.ID), nil, c)
+	if w.Code != 303 || location(w) != "/runs/1" {
+		t.Fatalf("run: %d %q", w.Code, location(w))
+	}
+	if w := e.do("POST", "/jobs/99/run", nil, c); w.Code != 404 {
+		t.Fatalf("run missing: %d", w.Code)
+	}
+}
+
+func TestRunNowWhileRunning(t *testing.T) {
+	block := make(chan struct{})
+	e := newEnvRunner(t, fakeRunner{block: block})
+	c := withCookie(e.login())
+	j := e.newJob("slow")
+	p := fmt.Sprintf("/jobs/%d/run", j.ID)
+	if w := e.do("POST", p, nil, c); w.Code != 303 {
+		t.Fatalf("first run: %d", w.Code)
+	}
+	w := e.do("POST", p, nil, c)
+	close(block)
+	e.svc.Shutdown()
+	if w.Code != 409 || !strings.Contains(w.Body.String(), "already running") || !strings.Contains(w.Body.String(), "slow") {
+		t.Fatalf("second run: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestSchedulePreview(t *testing.T) {
+	e := newEnv(t)
+	c := withCookie(e.login())
+	w := e.do("GET", "/schedule/preview?schedule="+url.QueryEscape("*/5 * * * *")+"&timezone=UTC", nil, c)
+	if w.Code != 200 || strings.Count(w.Body.String(), "<time ") != 5 || strings.Contains(w.Body.String(), "<html") {
+		t.Fatalf("good: %d %s", w.Code, w.Body)
+	}
+	for _, q := range []string{"schedule=bad&timezone=UTC", "schedule=*%2F5+*+*+*+*&timezone=Nowhere%2FX"} {
+		w = e.do("GET", "/schedule/preview?"+q, nil, c)
+		if w.Code != 200 || strings.Contains(w.Body.String(), "<time ") || !strings.Contains(w.Body.String(), "text-destructive") {
+			t.Errorf("%s: %d %s", q, w.Code, w.Body)
+		}
+	}
+	w = e.do("GET", "/schedule/preview?schedule=%40hourly&timezone=UTC", nil)
+	if w.Code != 303 || location(w) != "/login" {
+		t.Fatalf("no session: %d %q", w.Code, location(w))
+	}
+}
+
+func TestJobRoutesNeedPOST(t *testing.T) {
+	e := newEnvRunner(t, fakeRunner{})
+	c := withCookie(e.login())
+	j := e.newJob("a")
+	for _, p := range []string{"/jobs/1/delete", "/jobs/1/run", "/jobs/1/enable", "/jobs/1/disable", "/jobs/bulk"} {
+		if w := e.do("GET", p, nil, c); w.Code != 405 && w.Code != 404 {
+			t.Errorf("GET %s = %d", p, w.Code)
+		}
+	}
+	if got, err := e.svc.GetJob(t.Context(), j.ID); err != nil || !got.Enabled {
+		t.Fatalf("job changed: %+v %v", got, err)
+	}
+	if r, _ := e.svc.ListRuns(t.Context(), j.ID, 0, 0); len(r) != 0 {
+		t.Fatalf("GET started a run")
+	}
+}

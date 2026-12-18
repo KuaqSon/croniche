@@ -107,6 +107,16 @@ func New(svc *service.Service, now func() time.Time) http.Handler {
 	mux.HandleFunc("GET /login", s.loginPage)
 	mux.HandleFunc("POST /login", s.loginSubmit)
 	mux.HandleFunc("GET /{$}", s.jobs)
+	mux.HandleFunc("GET /jobs/new", s.newJob)
+	mux.HandleFunc("POST /jobs", s.createJob)
+	mux.HandleFunc("POST /jobs/bulk", s.bulk)
+	mux.HandleFunc("GET /jobs/{id}/edit", s.editJob)
+	mux.HandleFunc("POST /jobs/{id}", s.updateJob)
+	mux.HandleFunc("POST /jobs/{id}/delete", s.deleteJob)
+	mux.HandleFunc("POST /jobs/{id}/enable", s.toggle(true))
+	mux.HandleFunc("POST /jobs/{id}/disable", s.toggle(false))
+	mux.HandleFunc("POST /jobs/{id}/run", s.runNow)
+	mux.HandleFunc("GET /schedule/preview", s.schedulePreview)
 	mux.HandleFunc("GET /static/", serveStatic)
 	mux.HandleFunc("POST /logout", s.logout)
 	return securityHeaders(http.NewCrossOriginProtection().Handler(s.guard(mux)))
@@ -224,10 +234,6 @@ func (s *server) loginSubmit(w http.ResponseWriter, r *http.Request) {
 		s.lim.giveBack(ip)
 		fail(w, r, "login", err)
 	}
-}
-
-func (s *server) jobs(w http.ResponseWriter, r *http.Request) {
-	s.page(w, r, http.StatusOK, "jobs.html", "Jobs", "jobs", nil)
 }
 
 func (s *server) logout(w http.ResponseWriter, r *http.Request) {
