@@ -39,6 +39,7 @@ type page struct {
 	Title, Nav string
 	User       service.User
 	Data       any
+	Refresh    bool // ask the browser to reload every 5 seconds
 }
 
 // ts renders a UTC time that app.js shows in the viewer's zone.
@@ -108,6 +109,9 @@ func New(svc *service.Service, now func() time.Time) http.Handler {
 	mux.HandleFunc("POST /login", s.loginSubmit)
 	mux.HandleFunc("GET /{$}", s.jobs)
 	mux.HandleFunc("GET /jobs/new", s.newJob)
+	mux.HandleFunc("GET /jobs/{id}", s.jobDetail)
+	mux.HandleFunc("GET /runs/{id}", s.runDetail)
+	mux.HandleFunc("GET /runs/{id}/log", s.runLog)
 	mux.HandleFunc("POST /jobs", s.createJob)
 	mux.HandleFunc("POST /jobs/bulk", s.bulk)
 	mux.HandleFunc("GET /jobs/{id}/edit", s.editJob)

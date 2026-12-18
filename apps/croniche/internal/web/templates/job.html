@@ -1,0 +1,78 @@
+{{template "top" .}}
+{{with .Data}}
+<div class="flex flex-wrap items-center justify-between gap-4">
+<div class="flex items-center gap-3">
+<h1 class="text-3xl font-bold tracking-tight">{{.Job.Name}}</h1>
+{{if .Job.Enabled}}<span class="inline-flex items-center rounded-md border border-transparent bg-primary px-2 py-0.5 text-xs font-medium text-primary-foreground">Enabled</span>{{else}}<span class="inline-flex items-center rounded-md border border-transparent bg-secondary px-2 py-0.5 text-xs font-medium text-secondary-foreground">Disabled</span>{{end}}
+</div>
+<div class="flex items-center gap-2">
+<form method="post" action="/jobs/{{.Job.ID}}/{{if .Job.Enabled}}disable{{else}}enable{{end}}">
+<button type="submit" class="inline-flex h-9 items-center justify-center gap-2 rounded-md border bg-background px-4 py-2 text-sm font-medium whitespace-nowrap shadow-xs outline-none transition-all hover:bg-accent hover:text-accent-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 dark:border-input dark:bg-input/30">{{if .Job.Enabled}}Disable{{else}}Enable{{end}}</button>
+</form>
+<a href="/jobs/{{.Job.ID}}/edit" class="inline-flex h-9 items-center justify-center gap-2 rounded-md border bg-background px-4 py-2 text-sm font-medium whitespace-nowrap shadow-xs outline-none transition-all hover:bg-accent hover:text-accent-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 dark:border-input dark:bg-input/30">Edit</a>
+<form method="post" action="/jobs/{{.Job.ID}}/run">
+<button type="submit" class="inline-flex h-9 items-center justify-center gap-2 rounded-md bg-primary px-4 py-2 text-sm font-medium whitespace-nowrap text-primary-foreground outline-none transition-all hover:bg-primary/90 focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50">{{template "icon-play"}}Run now</button>
+</form>
+</div>
+</div>
+
+<div class="mt-6 grid gap-6 lg:grid-cols-3">
+<section class="rounded-xl border bg-card py-6 text-card-foreground shadow-sm lg:col-span-2" aria-labelledby="details-h">
+<h2 id="details-h" class="px-6 font-semibold leading-none">Details</h2>
+<dl class="mt-4 grid gap-4 px-6 text-sm">
+<div><dt class="text-muted-foreground">Schedule</dt><dd class="font-mono text-xs">{{.Job.Schedule}}</dd></div>
+<div><dt class="text-muted-foreground">Timezone</dt><dd>{{.Job.Timezone}}</dd></div>
+<div><dt class="text-muted-foreground">Command</dt><dd class="mt-1"><pre class="overflow-auto whitespace-pre-wrap break-all rounded-lg border bg-muted/50 p-3 font-mono text-xs">{{.Job.Command}}</pre></dd></div>
+<div><dt class="text-muted-foreground">Working directory</dt><dd class="font-mono text-xs">{{if .Job.Workdir}}{{.Job.Workdir}}{{else}}<span class="font-sans text-sm text-muted-foreground">Default</span>{{end}}</dd></div>
+<div><dt class="text-muted-foreground">Timeout</dt><dd>{{.Job.TimeoutSec}} s</dd></div>
+<div><dt class="text-muted-foreground">Environment</dt><dd class="font-mono text-xs">{{range $i, $k := .EnvKeys}}{{if $i}}, {{end}}{{$k}}{{else}}<span class="font-sans text-sm text-muted-foreground">None</span>{{end}}</dd></div>
+<div><dt class="text-muted-foreground">Variables</dt><dd class="font-mono text-xs">{{range $i, $k := .VarNames}}{{if $i}}, {{end}}{{$k}}{{else}}<span class="font-sans text-sm text-muted-foreground">None</span>{{end}}</dd></div>
+</dl>
+</section>
+<section class="self-start rounded-xl border bg-card py-6 text-card-foreground shadow-sm" aria-labelledby="next-h">
+<h2 id="next-h" class="px-6 font-semibold leading-none">Next runs</h2>
+{{if and .Job.Enabled .Next}}<ul class="mt-4 grid gap-1 px-6 text-sm">{{range .Next}}<li>{{.}}</li>{{end}}</ul>
+{{else}}<p class="mt-4 px-6 text-sm text-muted-foreground">{{if .Job.Enabled}}Nothing scheduled.{{else}}Disabled, so nothing is scheduled.{{end}}</p>{{end}}
+</section>
+</div>
+
+<h2 class="mt-8 text-xl font-semibold tracking-tight">Run history</h2>
+{{if .Runs}}
+<div class="mt-4 overflow-x-auto rounded-md border">
+<table class="w-full text-sm">
+<thead>
+<tr class="border-b">
+<th class="h-10 px-2 text-left font-medium text-muted-foreground">Started</th>
+<th class="h-10 px-2 text-left font-medium text-muted-foreground">Duration</th>
+<th class="h-10 px-2 text-left font-medium text-muted-foreground">Status</th>
+<th class="h-10 px-2 text-left font-medium text-muted-foreground">Exit</th>
+<th class="h-10 px-2 text-left font-medium text-muted-foreground">Trigger</th>
+<th class="h-10 w-10 px-2"><span class="sr-only">Details</span></th>
+</tr>
+</thead>
+<tbody>
+{{range .Runs}}
+<tr class="border-b last:border-b-0 hover:bg-muted/50">
+<td class="p-2 whitespace-nowrap">{{ts .StartedAt}}</td>
+<td class="p-2 whitespace-nowrap">{{dur .StartedAt .FinishedAt}}</td>
+<td class="p-2">{{template "status-badge" .Status}}</td>
+<td class="p-2">{{if .ExitCode}}{{.ExitCode}}{{else}}<span class="text-muted-foreground">&mdash;</span>{{end}}</td>
+<td class="p-2">{{.Trigger}}</td>
+<td class="p-2"><a href="/runs/{{.ID}}" class="rounded-sm font-medium outline-none hover:underline focus-visible:ring-[3px] focus-visible:ring-ring/50">Details<span class="sr-only"> of run {{.ID}}</span></a></td>
+</tr>
+{{end}}
+</tbody>
+</table>
+</div>
+{{if or .HasPrev .HasNext}}
+<nav class="mt-4 flex items-center justify-end gap-2" aria-label="Pagination">
+<span class="mr-2 text-sm text-muted-foreground">Page {{.Page}}</span>
+{{if .HasPrev}}<a href="?page={{.Prev}}" class="inline-flex items-center justify-center gap-1.5 rounded-md text-sm font-medium whitespace-nowrap outline-none transition-all focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 h-8 border bg-background px-3 shadow-xs hover:bg-accent hover:text-accent-foreground dark:border-input dark:bg-input/30">{{template "icon-chevron-left"}}Previous</a>{{end}}
+{{if .HasNext}}<a href="?page={{.More}}" class="inline-flex items-center justify-center gap-1.5 rounded-md text-sm font-medium whitespace-nowrap outline-none transition-all focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 h-8 border bg-background px-3 shadow-xs hover:bg-accent hover:text-accent-foreground dark:border-input dark:bg-input/30">Next{{template "icon-chevron-right"}}</a>{{end}}
+</nav>
+{{end}}
+{{else}}
+<p class="mt-4 text-sm text-muted-foreground">{{if gt .Page 1}}No runs on this page.{{else}}No runs yet.{{end}}</p>
+{{end}}
+{{end}}
+{{template "bottom" .}}

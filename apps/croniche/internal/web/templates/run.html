@@ -1,0 +1,38 @@
+{{template "top" .}}
+{{with .Data}}
+<nav aria-label="Breadcrumb" class="text-sm text-muted-foreground">
+<a href="/jobs/{{.Run.JobID}}" class="rounded-sm outline-none hover:underline focus-visible:ring-[3px] focus-visible:ring-ring/50">{{.JobName}}</a>
+<span aria-hidden="true">/</span> <span class="text-foreground">Run {{.Run.ID}}</span>
+</nav>
+<div class="mt-2 flex items-center gap-3">
+<h1 class="text-3xl font-bold tracking-tight">Run {{.Run.ID}}</h1>
+{{template "status-badge" .Run.Status}}
+</div>
+
+<section class="mt-6 rounded-xl border bg-card py-6 text-card-foreground shadow-sm" aria-labelledby="run-h">
+<h2 id="run-h" class="sr-only">Run details</h2>
+<dl class="grid gap-4 px-6 text-sm sm:grid-cols-2 lg:grid-cols-4">
+<div><dt class="text-muted-foreground">Trigger</dt><dd>{{.Run.Trigger}}</dd></div>
+<div><dt class="text-muted-foreground">Started</dt><dd>{{ts .Run.StartedAt}}</dd></div>
+<div><dt class="text-muted-foreground">Finished</dt><dd>{{tsp .Run.FinishedAt}}</dd></div>
+<div><dt class="text-muted-foreground">Duration</dt><dd>{{dur .Run.StartedAt .Run.FinishedAt}}</dd></div>
+<div><dt class="text-muted-foreground">Exit code</dt><dd>{{if .Run.ExitCode}}{{.Run.ExitCode}}{{else}}&mdash;{{end}}</dd></div>
+<div><dt class="text-muted-foreground">Scheduled for</dt><dd>{{tsp .Run.ScheduledAt}}</dd></div>
+{{if eq .Run.Status "missed"}}<div><dt class="text-muted-foreground">Missed runs</dt><dd>{{.Run.MissedCount}}</dd></div>{{end}}
+{{if .Run.Reason}}<div class="sm:col-span-2"><dt class="text-muted-foreground">Reason</dt><dd>{{.Run.Reason}}</dd></div>{{end}}
+</dl>
+</section>
+
+<div class="mt-8 flex items-center justify-between gap-4">
+<h2 class="text-xl font-semibold tracking-tight">Log</h2>
+{{if not .Gone}}<a href="/runs/{{.Run.ID}}/log" class="inline-flex h-9 items-center justify-center gap-2 rounded-md border bg-background px-4 py-2 text-sm font-medium whitespace-nowrap shadow-xs outline-none transition-all hover:bg-accent hover:text-accent-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 dark:border-input dark:bg-input/30">Download full log</a>{{end}}
+</div>
+{{if .Gone}}
+<p class="mt-4 text-sm text-muted-foreground">Log is no longer available.</p>
+{{else}}
+{{if .Truncated}}<p class="mt-2 text-sm text-muted-foreground">Showing the last 256 KiB of the log. <a href="/runs/{{.Run.ID}}/log" class="underline">Download the full log</a>.</p>{{end}}
+{{if .Log}}<pre class="mt-4 max-h-[70vh] overflow-auto whitespace-pre-wrap break-all rounded-lg border bg-muted/50 p-3 font-mono text-xs">{{.Log}}</pre>
+{{else}}<p class="mt-4 text-sm text-muted-foreground">No output.</p>{{end}}
+{{end}}
+{{end}}
+{{template "bottom" .}}

@@ -8,7 +8,8 @@
 {{define "top"}}<!doctype html>
 <html lang="en">
 <head>
-{{template "head" .Title}}</head>
+{{template "head" .Title}}{{if .Refresh}}<meta http-equiv="refresh" content="5">
+{{end}}</head>
 <body>
 <header class="border-b">
 <nav class="mx-auto flex h-14 max-w-screen-xl items-center gap-6 px-4 md:px-8" aria-label="Main">
