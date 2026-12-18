@@ -89,15 +89,17 @@ The log must show no `bind() ... failed`; `curl -sI https://$HOST` should print 
 
 ## Upgrade
 
-Build the new binary as above and copy it to the server, then:
+Build the new binary as above and copy it to the server. A newer binary may migrate the database, which an older binary then refuses to open, so take a backup first (see Backup and restore), then install:
 
 ```sh
+systemctl stop croniche.service
+tar -C /var/lib -czf /root/croniche-backup.tar.gz croniche
 install -m 0755 croniche /usr/local/bin/croniche
 systemctl restart croniche-runner.service croniche.service
 croniche version
 ```
 
-Jobs that are running at that moment are recorded as `interrupted`. Retries still waiting for their delay are dropped, as on any restart of `croniche.service`; the next scheduled run of the job starts as usual. Jobs, variables, sessions and `/var/lib/croniche/secret.key` are kept. If a release changes the files in `deploy/`, install the units again and run `systemctl daemon-reload` before the restart.
+Jobs that are running at that moment are recorded as `interrupted`. Retries still waiting for their delay are dropped, as on any restart of `croniche.service`, and the failure behind a dropped retry is not reported; the next scheduled run of the job starts as usual. Jobs, variables, sessions and `/var/lib/croniche/secret.key` are kept. If a release changes the files in `deploy/`, install the units again and run `systemctl daemon-reload` before the restart. An older binary refuses a newer database; to go back, restore that backup.
 
 ## Backup and restore
 
