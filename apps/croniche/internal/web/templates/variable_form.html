@@ -20,7 +20,7 @@
 <label for="value" class="text-sm font-medium leading-none">Value</label>
 <textarea id="value" name="value" rows="4" spellcheck="false" autocomplete="off"{{if .StoredSecret}} placeholder="Leave empty to keep the current value"{{end}} class="min-h-16 py-2 font-mono w-full rounded-md border border-input bg-transparent px-3 text-base shadow-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 md:text-sm dark:bg-input/30"{{if index .Errors "value"}} aria-invalid="true" aria-describedby="value-error"{{end}}>
 {{.Value}}</textarea>
-<p class="text-sm text-muted-foreground">{{if .StoredSecret}}Secret values cannot be viewed after saving.{{else}}Secret values cannot be viewed after saving.{{end}}</p>
+<p class="text-sm text-muted-foreground">Secret values cannot be viewed after saving.</p>
 {{with index .Errors "value"}}<p id="value-error" class="text-sm text-destructive">{{.}}</p>{{end}}
 </div>
 <div class="grid gap-2">

@@ -160,3 +160,13 @@ func TestTextareaLeadingNewlineKept(t *testing.T) {
 		t.Fatalf("edit page: %s", w.Body)
 	}
 }
+
+func TestPlainClearedValueStaysClearedOn422(t *testing.T) {
+	e := newEnv(t)
+	c := withCookie(e.login())
+	e.do("POST", "/variables", varForm("REGION", "plain", "eu-west-1"), c)
+	w := e.do("POST", "/variables/1", varForm("bad name", "plain", ""), c)
+	if w.Code != 422 || strings.Contains(w.Body.String(), "eu-west-1") {
+		t.Fatalf("422: %d %s", w.Code, w.Body)
+	}
+}

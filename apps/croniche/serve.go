@@ -58,7 +58,7 @@ func openBox(db *sql.DB, keyPath string) (*secret.Box, error) {
 	}
 	box, err := secret.OpenBox(keyPath, !has)
 	if err != nil && has {
-		return nil, fmt.Errorf("secret variables exist but the key cannot be loaded (refusing to create a new one): %w", err)
+		return nil, fmt.Errorf("encrypted data exists (secret variables or the Telegram token) but the key cannot be loaded (refusing to create a new one): %w", err)
 	}
 	return box, err
 }

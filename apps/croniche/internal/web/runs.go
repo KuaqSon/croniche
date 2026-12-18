@@ -129,7 +129,11 @@ func (s *server) runDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	j, err := s.svc.GetJob(r.Context(), run.JobID)
-	if err != nil {
+	switch {
+	case errors.Is(err, service.ErrNotFound): // deleted since GetRun
+		notFound(w)
+		return
+	case err != nil:
 		fail(w, r, "get job", err)
 		return
 	}

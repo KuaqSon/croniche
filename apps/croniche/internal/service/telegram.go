@@ -191,12 +191,12 @@ func (s *Service) alert(runID int64) {
 }
 
 func (s *Service) sendAlert(ctx context.Context, runID int64) error {
-	r, err := s.GetRun(ctx, runID)
-	if err != nil {
-		return err
-	}
 	chat, token, ok, err := s.telegramConfig(ctx)
 	if err != nil || !ok {
+		return err
+	}
+	r, err := s.GetRun(ctx, runID)
+	if err != nil {
 		return err
 	}
 	var name string

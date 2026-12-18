@@ -69,8 +69,6 @@ type variableFormData struct {
 	Error           string
 }
 
-var variableLabels = map[string]string{"name": "Name", "kind": "Kind", "value": "Value", "description": "Description"}
-
 func (s *server) variableForm(w http.ResponseWriter, r *http.Request, status int, d variableFormData) {
 	s.page(w, r, status, "variable_form.html", d.Heading, "variables", d)
 }
@@ -139,13 +137,11 @@ func (s *server) saveVariable(w http.ResponseWriter, r *http.Request, d variable
 	case err == nil:
 		http.Redirect(w, r, "/variables", http.StatusSeeOther)
 	case ok:
-		switch {
-		case d.Kind != "plain":
-			d.Value = "" // secrets are never shown back
-		case value != "":
-			d.Value = value
+		d.Value = ""
+		if d.Kind == "plain" {
+			d.Value = value // secrets are never shown back
 		}
-		if label := variableLabels[field]; label != "" {
+		if label := fieldLabels[field]; label != "" {
 			msg = label + " " + msg
 		}
 		d.Errors = map[string]string{field: msg}
