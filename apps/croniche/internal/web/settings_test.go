@@ -2,10 +2,12 @@ package web
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -134,9 +136,11 @@ func TestChangePasswordPage(t *testing.T) {
 	}
 }
 
-// armedCtx reports cancelled to the first Done call after it is armed, which the
-// request body does when the handler reads it. Later calls see a live context,
-// so the page can still be rendered afterwards.
+// armedCtx reports cancelled to the first Done call made by the hash slot wait
+// after it is armed, which the request body does when the handler reads it. Every
+// other caller, such as database/sql, sees a live context, so the page can still
+// be rendered afterwards. A closed Done with a nil Err is only safe because the
+// slot wait never reads Err; database/sql would dereference a nil connection.
 type armedCtx struct {
 	context.Context
 	done  chan struct{}
@@ -144,8 +148,12 @@ type armedCtx struct {
 }
 
 func (c *armedCtx) Done() <-chan struct{} {
-	if c.armed.Swap(false) {
-		return c.done
+	pc := make([]uintptr, 8)
+	frames := runtime.CallersFrames(pc[:runtime.Callers(2, pc)])
+	for f, more := frames.Next(); more; f, more = frames.Next() {
+		if strings.HasSuffix(f.Function, "(*Service).acquireHash") && c.armed.Swap(false) {
+			return c.done
+		}
 	}
 	return nil
 }
@@ -160,14 +168,14 @@ func (armingBody) Close() error                 { return nil }
 
 // A cancelled request cannot get a hashing slot, which ChangePassword reports as ErrBusy.
 // When the slot is free the select may still pick it, so a wrong current password
-// (422, nothing changes) is retried until the busy branch is taken.
+// (422, nothing changes) is retried, from a fresh IP so the failure limit never hits, until the busy branch is taken.
 func TestChangePasswordBusy(t *testing.T) {
 	e := newEnv(t)
 	cookie := e.login()
-	for range 40 {
+	for i := range 40 {
 		ctx := &armedCtx{Context: t.Context(), done: make(chan struct{})}
 		close(ctx.done)
-		w := e.do("POST", "/settings/password", pwForm("wrong", "a brand new passphrase", "a brand new passphrase"), withCookie(cookie), func(r *http.Request) {
+		w := e.do("POST", "/settings/password", pwForm("wrong", "a brand new passphrase", "a brand new passphrase"), withCookie(cookie), withIP(fmt.Sprintf("192.0.2.%d:1", i+10)), func(r *http.Request) {
 			*r = *r.WithContext(ctx)
 			r.Body = armingBody{r.Body, ctx}
 		})
