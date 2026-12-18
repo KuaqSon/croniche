@@ -207,7 +207,7 @@ func (s *server) schedulePreview(w http.ResponseWriter, r *http.Request) {
 var fieldLabels = map[string]string{
 	"name": "Name", "schedule": "Schedule", "timezone": "Timezone", "command": "Command",
 	"workdir": "Working directory", "timeout_sec": "Timeout", "variable_ids": "Variables",
-	"kind": "Kind", "value": "Value", "description": "Description",
+	"kind": "Kind", "scope": "Scope", "value": "Value", "description": "Description",
 }
 
 type jobFormData struct {

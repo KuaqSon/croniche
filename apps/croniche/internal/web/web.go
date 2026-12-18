@@ -34,7 +34,7 @@ var templates = template.Must(template.New("").Funcs(template.FuncMap{
 	"bytes": byteSize,
 }).ParseFS(templateFS, "templates/*.html"))
 
-// page is the data every signed-in page gets. Nav is jobs, variables, audit or settings.
+// page is the data every signed-in page gets. Nav is jobs, variables, audit, tokens or settings.
 type page struct {
 	Title, Nav string
 	User       service.User
@@ -132,6 +132,9 @@ func New(svc *service.Service, now func() time.Time) http.Handler {
 	mux.HandleFunc("POST /settings/telegram/test", s.telegramTest)
 	mux.HandleFunc("POST /settings/password", s.changePassword)
 	mux.HandleFunc("GET /audit", s.audit)
+	mux.HandleFunc("GET /tokens", s.tokens)
+	mux.HandleFunc("POST /tokens", s.createToken)
+	mux.HandleFunc("POST /tokens/{id}/revoke", s.revokeToken)
 	mux.HandleFunc("GET /schedule/preview", s.schedulePreview)
 	mux.HandleFunc("GET /static/", serveStatic)
 	mux.HandleFunc("POST /logout", s.logout)

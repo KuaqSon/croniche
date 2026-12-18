@@ -37,7 +37,7 @@ func TestOpenMigratesAndReopens(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	for name, want := range map[string]string{"user_version": "2", "journal_mode": "wal", "foreign_keys": "1"} {
+	for name, want := range map[string]string{"user_version": "3", "journal_mode": "wal", "foreign_keys": "1"} {
 		if got := pragma(t, s, name); got != want {
 			t.Errorf("%s = %q, want %q", name, got, want)
 		}

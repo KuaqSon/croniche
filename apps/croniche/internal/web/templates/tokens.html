@@ -1,0 +1,52 @@
+{{template "top" .}}
+{{with .Data}}
+<h1 class="text-3xl font-bold tracking-tight">Tokens</h1>
+<p class="mt-2 max-w-2xl text-sm text-muted-foreground">API tokens let AI agents use the MCP endpoint. A token is shown once, right after you create it.</p>
+<div class="mt-6 max-w-2xl rounded-xl border bg-card text-card-foreground shadow-sm">
+<form method="post" action="/tokens" class="grid gap-6 p-6">
+{{if .Form.Error}}<p role="alert" class="rounded-md border border-destructive/50 px-3 py-2 text-sm text-destructive">{{.Form.Error}}</p>{{end}}
+<div class="grid gap-2">
+<label for="name" class="text-sm font-medium leading-none">Name</label>
+<input id="name" name="name" value="{{.Form.Name}}" maxlength="64" required autocomplete="off" class="h-9 py-1 w-full rounded-md border border-input bg-transparent px-3 text-base shadow-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 md:text-sm dark:bg-input/30">
+</div>
+<fieldset class="grid gap-2">
+<legend class="mb-1 text-sm font-medium leading-none">Scope</legend>
+<div class="flex items-center gap-2"><input id="scope-read" name="scope" value="read" type="radio"{{if or (eq .Form.Scope "read") (eq .Form.Scope "")}} checked{{end}} class="size-4 border border-input accent-primary"><label for="scope-read" class="text-sm"><span class="font-medium">read</span> <span class="text-muted-foreground">- view jobs, runs and logs</span></label></div>
+<div class="flex items-center gap-2"><input id="scope-operate" name="scope" value="operate" type="radio"{{if eq .Form.Scope "operate"}} checked{{end}} class="size-4 border border-input accent-primary"><label for="scope-operate" class="text-sm"><span class="font-medium">operate</span> <span class="text-muted-foreground">- read, plus run jobs and enable or disable them</span></label></div>
+<div class="flex items-center gap-2"><input id="scope-write" name="scope" value="write" type="radio"{{if eq .Form.Scope "write"}} checked{{end}} class="size-4 border border-input accent-primary"><label for="scope-write" class="text-sm"><span class="font-medium">write</span> <span class="text-muted-foreground">- operate, plus propose job changes</span></label></div>
+</fieldset>
+<div>
+<button type="submit" class="inline-flex items-center justify-center gap-1.5 rounded-md text-sm font-medium whitespace-nowrap outline-none transition-all focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 h-9 gap-2 bg-primary px-4 py-2 text-primary-foreground hover:bg-primary/90">{{template "icon-plus"}}Create token</button>
+</div>
+</form>
+</div>
+<div class="mt-6 relative overflow-x-auto rounded-md border">
+<table class="w-full text-sm">
+<thead>
+<tr class="border-b">
+<th class="h-10 px-2 text-left font-medium text-muted-foreground">Name</th>
+<th class="h-10 px-2 text-left font-medium text-muted-foreground">Scope</th>
+<th class="h-10 px-2 text-left font-medium text-muted-foreground">Created</th>
+<th class="h-10 px-2 text-left font-medium text-muted-foreground">Last used</th>
+<th class="h-10 px-2 text-left font-medium text-muted-foreground">Status</th>
+<th class="h-10 px-2 text-left font-medium text-muted-foreground"><span class="sr-only">Actions</span></th>
+</tr>
+</thead>
+<tbody>
+{{range .Tokens}}
+<tr class="border-b last:border-b-0 hover:bg-muted/50">
+<td class="p-2 font-medium">{{.Name}}</td>
+<td class="p-2"><span class="inline-flex items-center rounded-md border px-2 py-0.5 text-xs font-medium text-foreground">{{.Scope}}</span></td>
+<td class="p-2 whitespace-nowrap">{{ts .CreatedAt}}</td>
+<td class="p-2 whitespace-nowrap">{{if .LastUsedAt}}{{tsp .LastUsedAt}}{{else}}<span class="text-muted-foreground">Never</span>{{end}}</td>
+<td class="p-2">{{if .RevokedAt}}<span class="inline-flex items-center rounded-md border border-destructive/50 px-2 py-0.5 text-xs font-medium text-destructive">Revoked</span>{{else}}<span class="inline-flex items-center rounded-md border px-2 py-0.5 text-xs font-medium text-foreground">Active</span>{{end}}</td>
+<td class="p-2 text-right">{{if not .RevokedAt}}<form method="post" action="/tokens/{{.ID}}/revoke" data-confirm="Revoke token {{.Name}}? Agents using it lose access immediately."><button type="submit" class="inline-flex h-8 items-center justify-center rounded-md border border-destructive/50 bg-background px-3 text-sm font-medium whitespace-nowrap text-destructive shadow-xs outline-none transition-all hover:bg-destructive/10 focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50">Revoke<span class="sr-only"> token {{.Name}}</span></button></form>{{end}}</td>
+</tr>
+{{else}}
+<tr><td colspan="6" class="p-8 text-center text-muted-foreground">No tokens yet.</td></tr>
+{{end}}
+</tbody>
+</table>
+</div>
+{{end}}
+{{template "bottom" .}}

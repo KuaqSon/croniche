@@ -1,0 +1,15 @@
+{{template "top" .}}
+{{with .Data}}
+<h1 class="text-3xl font-bold tracking-tight">Token created</h1>
+<div class="mt-6 grid max-w-2xl gap-4 rounded-xl border bg-card p-6 text-card-foreground shadow-sm">
+<p role="alert" class="rounded-md border border-destructive/50 px-3 py-2 text-sm text-destructive">Copy this token now. It will not be shown again.</p>
+<div class="grid gap-2">
+<label for="token" class="text-sm font-medium leading-none">{{.Token.Name}} ({{.Token.Scope}})</label>
+<input id="token" value="{{.Secret}}" readonly autocomplete="off" spellcheck="false" class="h-9 py-1 w-full rounded-md border border-input bg-transparent px-3 text-base shadow-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 md:text-sm dark:bg-input/30 font-mono">
+</div>
+<div>
+<a href="/tokens" class="inline-flex items-center justify-center gap-1.5 rounded-md text-sm font-medium whitespace-nowrap outline-none transition-all focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 h-9 border bg-background px-4 py-2 shadow-xs hover:bg-accent hover:text-accent-foreground dark:border-input dark:bg-input/30">Back to tokens</a>
+</div>
+</div>
+{{end}}
+{{template "bottom" .}}
