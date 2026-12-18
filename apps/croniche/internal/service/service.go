@@ -89,6 +89,7 @@ var (
 	ErrLogGone       = errors.New("run log is no longer available")
 	ErrShuttingDown  = errors.New("app is shutting down")
 	ErrRunFinished   = errors.New("run already finished")
+	ErrStopPending   = errors.New("stop requested; the run has not ended yet")
 )
 
 // ms converts a time to unix milliseconds UTC.

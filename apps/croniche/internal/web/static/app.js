@@ -36,10 +36,23 @@
     });
   }
 
-  // Ask before a form with data-confirm is sent.
+  // Reload a page with data-refresh every that many seconds. A timer, unlike a
+  // meta refresh, can be cancelled, so it cannot replace a form being sent.
+  var reload, secs = Number(document.body.dataset.refresh);
+  var arm = function () {
+    if (secs > 0) reload = setTimeout(function () { location.reload(); }, secs * 1000);
+  };
+  arm();
+
+  // Ask before a form with data-confirm is sent. Any submit stops the reload;
+  // a cancelled one starts it again.
   document.addEventListener("submit", function (e) {
+    clearTimeout(reload);
     var msg = e.target.dataset && e.target.dataset.confirm;
-    if (msg && !confirm(msg)) e.preventDefault();
+    if (msg && !confirm(msg)) {
+      e.preventDefault();
+      arm();
+    }
   });
 
   // A [data-select-all] checkbox ticks every input[name=id] in its form.

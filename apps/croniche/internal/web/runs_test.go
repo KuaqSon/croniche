@@ -164,13 +164,18 @@ func TestRunningRunRefreshes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const refresh = `<meta http-equiv="refresh" content="5">`
-	if body := e.do("GET", fmt.Sprintf("/runs/%d", id), nil, c).Body.String(); !strings.Contains(body, refresh) {
-		t.Error("running run does not refresh")
+	// app.js reloads, so a confirmed Stop can cancel it; a meta refresh cannot be cancelled
+	const meta, attr = `http-equiv="refresh"`, `<body data-refresh="5">`
+	body := e.do("GET", fmt.Sprintf("/runs/%d", id), nil, c).Body.String()
+	if !strings.Contains(body, attr) || strings.Contains(body, meta) {
+		t.Error("running run: want data-refresh on body and no meta refresh")
+	}
+	if body := e.do("GET", fmt.Sprintf("/jobs/%d", j.ID), nil, c).Body.String(); strings.Contains(body, "data-refresh") {
+		t.Error("job page refreshes")
 	}
 	close(block)
 	e.svc.Shutdown()
-	if body := e.do("GET", fmt.Sprintf("/runs/%d", id), nil, c).Body.String(); strings.Contains(body, refresh) {
+	if body := e.do("GET", fmt.Sprintf("/runs/%d", id), nil, c).Body.String(); strings.Contains(body, "data-refresh") || strings.Contains(body, meta) {
 		t.Error("finished run still refreshes")
 	}
 }

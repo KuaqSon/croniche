@@ -9,9 +9,8 @@
 {{define "top"}}<!doctype html>
 <html lang="en">
 <head>
-{{template "head" .Title}}{{if .Refresh}}<meta http-equiv="refresh" content="5">
-{{end}}</head>
-<body>
+{{template "head" .Title}}</head>
+<body{{if .Refresh}} data-refresh="5"{{end}}>
 <header class="border-b">
 <nav class="mx-auto flex min-h-14 max-w-screen-xl flex-wrap items-center gap-x-4 gap-y-1 px-4 py-2 md:gap-x-6 md:px-8" aria-label="Main">
 <a href="/" class="rounded-md font-semibold outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50">Croniche</a>

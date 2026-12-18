@@ -41,7 +41,7 @@ type page struct {
 	Title, Nav   string
 	User         service.User
 	Data         any
-	Refresh      bool // ask the browser to reload every 5 seconds
+	Refresh      bool // app.js reloads the page every 5 seconds
 	PendingCount int  // changes proposed by agents and waiting for approval
 }
 

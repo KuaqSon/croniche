@@ -69,8 +69,8 @@ type stopCause string
 
 func (c stopCause) Error() string { return string(c) }
 
-// stopWait bounds how long StopRun waits for the stopped run to be recorded.
-const stopWait = 5 * time.Second
+// stopWait bounds how long StopRun waits for the stopped run to be recorded; tests shorten it.
+var stopWait = 5 * time.Second
 
 // claim reserves the job for a run. For claimed and busy it also counts the
 // caller in wg, which the caller must Done. Add happens under runMu while not
@@ -448,7 +448,8 @@ func (s *Service) recordResult(runID int64, status, update string, args ...any) 
 // "stopped by <actor type>", and waits up to stopWait for it to be recorded.
 // The run's own goroutine records it, so a run that ends on its own first keeps
 // its result and StopRun returns ErrRunFinished, as for any run not in flight,
-// including a failed one waiting for its retry.
+// including a failed one waiting for its retry. A run still not recorded after
+// stopWait gives ErrStopPending; it is audited later if the stop decides it.
 func (s *Service) StopRun(ctx context.Context, a Actor, runID int64) error {
 	r, err := s.GetRun(ctx, runID)
 	if err != nil {
@@ -468,11 +469,35 @@ func (s *Service) StopRun(ctx context.Context, a Actor, runID int64) error {
 		if !st.stopped {
 			return ErrRunFinished
 		}
-	case <-time.After(stopWait): // the stop is requested; the result is recorded later
+		return s.auditStop(context.WithoutCancel(ctx), a, r)
+	case <-time.After(stopWait):
 	}
-	return s.inTx(context.WithoutCancel(ctx), func(tx *sql.Tx) error {
-		return s.audit(tx, a, "run.stop", jobTarget(r.JobID), nil, map[string]any{"run_id": runID})
+	// The launch is counted in wg until done closes, so Shutdown waits for this too.
+	s.runMu.Lock()
+	if !s.closing {
+		s.wg.Add(1)
+		go func() {
+			defer s.wg.Done()
+			<-st.done
+			if st.stopped {
+				s.auditStop(context.Background(), a, r)
+			}
+		}()
+	}
+	s.runMu.Unlock()
+	return ErrStopPending
+}
+
+// auditStop records a stop that decided its run's outcome. The run is already
+// recorded as stopped, so a failure here is logged with the run.
+func (s *Service) auditStop(ctx context.Context, a Actor, r Run) error {
+	err := s.inTx(ctx, func(tx *sql.Tx) error {
+		return s.audit(tx, a, "run.stop", jobTarget(r.JobID), nil, map[string]any{"run_id": r.ID})
 	})
+	if err != nil {
+		slog.Error("audit stopped run", "run", r.ID, "err", err)
+	}
+	return err
 }
 
 // Shutdown stops new runs, drops pending retries, cancels the runs in flight

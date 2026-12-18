@@ -161,7 +161,7 @@ func (s *server) stopRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch err := s.svc.StopRun(r.Context(), actor(r), id); {
-	case err == nil, errors.Is(err, service.ErrRunFinished):
+	case err == nil, errors.Is(err, service.ErrRunFinished), errors.Is(err, service.ErrStopPending):
 		http.Redirect(w, r, fmt.Sprintf("/runs/%d", id), http.StatusSeeOther)
 	case errors.Is(err, service.ErrNotFound):
 		notFound(w)

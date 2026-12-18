@@ -1018,3 +1018,34 @@ func TestStopNoRetry(t *testing.T) {
 		t.Fatalf("alerts = %+v", c)
 	}
 }
+
+func TestStopRunPending(t *testing.T) {
+	s := newTestService(t)
+	j := mustJob(t, s, "j")
+	old := stopWait
+	stopWait = 20 * time.Millisecond
+	t.Cleanup(func() { stopWait = old })
+	started, release := make(chan struct{}, 1), make(chan struct{})
+	withRunner(s, func(ctx context.Context, _ runner.Request, _ io.Writer) (runner.Result, error) {
+		started <- struct{}{}
+		<-ctx.Done()
+		<-release // a job slow to die
+		return runner.Result{}, ctx.Err()
+	})
+	id, _ := s.RunNow(ctx, actor, j.ID)
+	<-started
+	if err := s.StopRun(ctx, actor, id); !errors.Is(err, ErrStopPending) {
+		t.Fatalf("err = %v", err)
+	}
+	if strings.Contains(allAudit(t, s), "run.stop") {
+		t.Fatal("audited before the stop decided the outcome")
+	}
+	close(release)
+	settle(s)
+	if r, _ := s.GetRun(ctx, id); r.Status != "interrupted" || r.Reason != "stopped by user" {
+		t.Fatalf("run = %+v", r)
+	}
+	if !strings.Contains(allAudit(t, s), "run.stop") {
+		t.Fatal("stop that decided the outcome was not audited")
+	}
+}
