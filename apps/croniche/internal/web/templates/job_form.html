@@ -59,6 +59,12 @@
 {{with index .Errors "retry_backoff_sec"}}<p id="retry_backoff_sec-error" class="text-sm text-destructive">{{.}}</p>{{end}}
 </div>
 </div>
+<div class="grid gap-2">
+<label for="tags" class="text-sm font-medium leading-none">Tags</label>
+<input id="tags" name="tags" value="{{.Tags}}" autocomplete="off" spellcheck="false" class="h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-base shadow-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 md:text-sm dark:bg-input/30"{{if index .Errors "tags"}} aria-invalid="true" aria-describedby="tags-error"{{end}}>
+<p class="text-sm text-muted-foreground">Up to 10, separated by spaces or commas. Letters, digits, dot, underscore and dash.</p>
+{{with index .Errors "tags"}}<p id="tags-error" class="text-sm text-destructive">{{.}}</p>{{end}}
+</div>
 <div class="flex items-center gap-2">
 <input id="enabled" name="enabled" value="1" type="checkbox"{{if .Enabled}} checked{{end}} class="size-4 rounded-[4px] border border-input accent-primary">
 <label for="enabled" class="text-sm font-medium leading-none">Enabled</label>

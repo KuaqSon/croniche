@@ -394,7 +394,7 @@ func TestApproveConcurrent(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	jobs, _ := s.ListJobs(ctx, 0, 0)
+	jobs, _ := s.ListJobs(ctx, JobFilter{}, 0, 0)
 	if ok != 1 || len(jobs) != 1 || len(fs.calls) != 1 || auditCount(t, s, "job.create") != 1 {
 		t.Fatalf("ok=%d jobs=%d sched=%v", ok, len(jobs), fs.calls)
 	}

@@ -104,7 +104,7 @@ func TestJobFormValidation(t *testing.T) {
 			t.Errorf("%s: %d, want %q and kept command in %s", tc.name, w.Code, tc.want, body)
 		}
 	}
-	if jobs, _ := e.svc.ListJobs(t.Context(), 0, 0); len(jobs) != 1 {
+	if jobs, _ := e.svc.ListJobs(t.Context(), service.JobFilter{}, 0, 0); len(jobs) != 1 {
 		t.Errorf("%d jobs", len(jobs))
 	}
 }
@@ -349,5 +349,62 @@ func TestJobFormRetryFields(t *testing.T) {
 	}
 	if body := e.do("GET", fmt.Sprintf("/runs/%d", id), nil, c).Body.String(); !strings.Contains(body, "Attempt 2 of 3") || !strings.Contains(body, "current retry setting") {
 		t.Errorf("run page lacks the attempt")
+	}
+}
+
+func TestJobsPageFilters(t *testing.T) {
+	e := newEnv(t)
+	c := withCookie(e.login())
+	mk := func(name string, tags ...string) {
+		f := jobForm(name)
+		f.Set("tags", strings.Join(tags, ", "))
+		if w := e.do("POST", "/jobs", f, c); w.Code != 303 {
+			t.Fatalf("create %s: %d %s", name, w.Code, w.Body)
+		}
+	}
+	mk("alpha", "Prod", "backup")
+	mk("beta", "production")
+	mk("gamma")
+	body := e.do("GET", "/", nil, c).Body.String()
+	for _, want := range []string{`name="q"`, `href="/?tag=prod"`, `href="/?tag=backup"`, `href="/?tag=production"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("list lacks %s", want)
+		}
+	}
+	body = e.do("GET", "/?tag=prod", nil, c).Body.String()
+	if !strings.Contains(body, "alpha") || strings.Contains(body, "beta") || strings.Contains(body, "gamma") || !strings.Contains(body, "Clear") {
+		t.Errorf("tag filter: %s", body)
+	}
+	body = e.do("GET", "/?q=GAMM", nil, c).Body.String()
+	if !strings.Contains(body, "gamma") || strings.Contains(body, "alpha") {
+		t.Errorf("search: %s", body)
+	}
+	body = e.do("GET", "/?q=zzz&tag=prod", nil, c).Body.String()
+	if !strings.Contains(body, "No jobs match") || strings.Contains(body, "No jobs yet") || !strings.Contains(body, `value="zzz"`) {
+		t.Errorf("empty filter: %s", body)
+	}
+	// the edit form shows the tags; a failed save keeps what was typed
+	if body = e.do("GET", "/jobs/1/edit", nil, c).Body.String(); !strings.Contains(body, `value="backup prod"`) {
+		t.Errorf("edit tags: %s", body)
+	}
+	f := jobForm("bad")
+	f.Set("tags", "Ok  bad!tag")
+	w := e.do("POST", "/jobs", f, c)
+	if w.Code != 422 || !strings.Contains(w.Body.String(), `value="Ok  bad!tag"`) || !strings.Contains(w.Body.String(), "Tags") {
+		t.Errorf("bad tags: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestJobsPagerKeepsFilter(t *testing.T) {
+	e := newEnv(t)
+	c := withCookie(e.login())
+	for i := range pageSize + 1 {
+		f := jobForm(fmt.Sprintf("j%03d", i))
+		f.Set("tags", "x")
+		e.do("POST", "/jobs", f, c)
+	}
+	body := e.do("GET", "/?tag=x&q=j", nil, c).Body.String()
+	if !strings.Contains(body, `href="?q=j&amp;tag=x&amp;page=2"`) {
+		t.Errorf("pager: %s", body)
 	}
 }

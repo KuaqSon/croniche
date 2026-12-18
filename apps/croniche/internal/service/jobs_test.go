@@ -311,16 +311,97 @@ func TestListJobs(t *testing.T) {
 	s.CreateJob(ctx, actor, in)
 	mustJob(t, s, "alpha")
 	mustJob(t, s, "mid")
-	all, err := s.ListJobs(ctx, 10, 0)
+	all, err := s.ListJobs(ctx, JobFilter{}, 10, 0)
 	if err != nil || len(all) != 3 || all[0].Name != "alpha" || all[2].Name != "zeta" ||
 		!reflect.DeepEqual(all[2].VariableIDs, []int64{v.ID}) || all[0].VariableIDs == nil {
 		t.Fatalf("%+v %v", all, err)
 	}
-	page, _ := s.ListJobs(ctx, 1, 1)
+	page, _ := s.ListJobs(ctx, JobFilter{}, 1, 1)
 	if len(page) != 1 || page[0].Name != "mid" {
 		t.Fatalf("page: %+v", page)
 	}
 	if _, err := s.GetJob(ctx, 99); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("want ErrNotFound, got %v", err)
+	}
+}
+
+func TestTagsNormalize(t *testing.T) {
+	in := goodJob("a")
+	in.Tags = []string{"Prod", "backup", "prod"}
+	if err := normalizeJob(&in); err != nil || !reflect.DeepEqual(in.Tags, []string{"backup", "prod"}) {
+		t.Fatalf("%v %v", in.Tags, err)
+	}
+	none := goodJob("b")
+	if err := normalizeJob(&none); err != nil || none.Tags == nil || len(none.Tags) != 0 {
+		t.Fatalf("nil tags: %#v %v", none.Tags, err)
+	}
+	many := make([]string, 11)
+	for i := range many {
+		many[i] = fmt.Sprintf("t%d", i)
+	}
+	for name, tags := range map[string][]string{"eleven": many, "space": {"a b"}, "long": {strings.Repeat("x", 33)}, "unicode": {"ổ"}, "empty": {""}} {
+		bad := goodJob("c")
+		bad.Tags = tags
+		var ve *ValidationError
+		if err := normalizeJob(&bad); !errors.As(err, &ve) || ve.Field != "tags" {
+			t.Errorf("%s: want tags ValidationError, got %v", name, err)
+		}
+	}
+	ok := goodJob("d")
+	ok.Tags = []string{strings.Repeat("x", 32), "a.b_c-d"}
+	if err := normalizeJob(&ok); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestListJobsFilter(t *testing.T) {
+	s := newTestService(t)
+	add := func(name, cmd string, en bool, tags ...string) {
+		in := goodJob(name)
+		in.Command, in.Enabled, in.Tags = cmd, en, tags
+		if _, err := s.CreateJob(ctx, actor, in); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("a-prod", "echo", true, "prod", "backup")
+	add("b-production", "echo", true, "production")
+	add("c-50% off", "echo", false)
+	add("d-500", "echo", true, "a_b")
+	add("e-x", "Run O'Brien", true, "aXb")
+	names := func(f JobFilter) string {
+		js, err := s.ListJobs(ctx, f, 0, 0)
+		if err != nil {
+			t.Fatalf("%+v: %v", f, err)
+		}
+		var n []string
+		for _, j := range js {
+			n = append(n, j.Name)
+		}
+		return strings.Join(n, ",")
+	}
+	no := false
+	for _, c := range []struct {
+		f    JobFilter
+		want string
+	}{
+		{JobFilter{Tag: "prod"}, "a-prod"},
+		{JobFilter{Tag: "a_b"}, "d-500"},
+		{JobFilter{Tag: "nope"}, ""},
+		{JobFilter{Query: "50%"}, "c-50% off"},
+		{JobFilter{Query: "_"}, ""},
+		{JobFilter{Query: "O'Brien"}, "e-x"},
+		{JobFilter{Query: "ECHO", Enabled: &no}, "c-50% off"},
+		{JobFilter{Tag: "prod", Query: "PROD"}, "a-prod"},
+	} {
+		if got := names(c.f); got != c.want {
+			t.Errorf("%+v = %q, want %q", c.f, got, c.want)
+		}
+	}
+	if got := names(JobFilter{Query: `\`}); got != "" {
+		t.Errorf("backslash = %q", got)
+	}
+	tags, err := s.ListTags(ctx)
+	if err != nil || !reflect.DeepEqual(tags, []string{"a_b", "axb", "backup", "prod", "production"}) {
+		t.Fatalf("tags %v %v", tags, err)
 	}
 }

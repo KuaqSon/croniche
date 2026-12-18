@@ -6,9 +6,23 @@
 </div>
 {{with .Data}}
 {{if .Error}}<p role="alert" class="mt-6 rounded-md border border-destructive/50 px-3 py-2 text-sm text-destructive">{{.Error}}</p>{{end}}
+<form method="get" action="/" role="search" class="mt-6 flex items-center gap-2">
+{{if .Tag}}<input type="hidden" name="tag" value="{{.Tag}}">{{end}}
+<label for="q" class="sr-only">Search jobs</label>
+<input id="q" name="q" type="search" value="{{.Q}}" maxlength="100" placeholder="Search name or command" autocomplete="off" class="h-9 w-full max-w-sm rounded-md border border-input bg-transparent px-3 py-1 text-base shadow-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 md:text-sm dark:bg-input/30">
+<button type="submit" class="inline-flex h-8 items-center justify-center gap-1.5 rounded-md border bg-background px-3 text-sm font-medium whitespace-nowrap shadow-xs outline-none transition-all hover:bg-accent hover:text-accent-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 dark:border-input dark:bg-input/30">Search</button>
+{{if .Q}}<a href="/{{if .Tag}}?tag={{.Tag}}{{end}}" class="text-sm underline underline-offset-4">Clear search</a>{{end}}
+</form>
+{{if .Tags}}
+<div class="mt-3 flex flex-wrap items-center gap-2" aria-label="Filter by tag">
+{{range .Tags}}<a href="/?tag={{.}}{{if $.Data.Q}}&q={{$.Data.Q}}{{end}}"{{if eq . $.Data.Tag}} aria-current="true" class="inline-flex items-center rounded-md border border-transparent bg-primary px-2 py-0.5 text-xs font-medium text-primary-foreground outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"{{else}} class="inline-flex items-center rounded-md border px-2 py-0.5 text-xs font-medium text-foreground outline-none hover:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring/50"{{end}}>{{.}}</a>{{end}}
+{{if .Tag}}<a href="/{{if .Q}}?q={{.Q}}{{end}}" class="text-sm underline underline-offset-4">Clear tag</a>{{end}}
+</div>
+{{end}}
 {{if .Rows}}
 <form method="post" action="/jobs/bulk" class="mt-6 grid gap-4">
 <input type="hidden" name="page" value="{{.Page}}">
+{{if .Tag}}<input type="hidden" name="tag" value="{{.Tag}}">{{end}}{{if .Q}}<input type="hidden" name="q" value="{{.Q}}">{{end}}
 <div class="flex items-center gap-2">
 <input type="checkbox" data-select-all aria-label="Select all jobs" class="size-4 rounded-[4px] border border-input accent-primary">
 <button type="submit" name="action" value="enable" class="inline-flex items-center justify-center gap-1.5 rounded-md text-sm font-medium whitespace-nowrap outline-none transition-all focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 h-8 border bg-background px-3 shadow-xs hover:bg-accent hover:text-accent-foreground dark:border-input dark:bg-input/30">Enable</button>
@@ -32,7 +46,7 @@
 {{range .Rows}}
 <tr class="border-b last:border-b-0 hover:bg-muted/50">
 <td class="p-2"><input type="checkbox" name="id" value="{{.ID}}" aria-label="Select {{.Name}}" class="size-4 rounded-[4px] border border-input accent-primary"></td>
-<td class="p-2"><a href="/jobs/{{.ID}}" class="rounded-sm font-medium outline-none hover:underline focus-visible:ring-[3px] focus-visible:ring-ring/50">{{.Name}}</a></td>
+<td class="p-2"><a href="/jobs/{{.ID}}" class="rounded-sm font-medium outline-none hover:underline focus-visible:ring-[3px] focus-visible:ring-ring/50">{{.Name}}</a>{{if .Tags}}<div class="mt-1 flex flex-wrap gap-1">{{range .Tags}}<a href="/?tag={{.}}" class="inline-flex items-center rounded-md border px-2 py-0.5 text-xs font-medium text-foreground outline-none hover:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring/50">{{.}}</a>{{end}}</div>{{end}}</td>
 <td class="p-2 font-mono text-xs">{{.Schedule}} <span class="text-muted-foreground">{{.Timezone}}</span></td>
 <td class="p-2 whitespace-nowrap">{{with .Last}}{{template "status-badge" .Status}} <span class="text-xs text-muted-foreground">{{ts .StartedAt}}</span>{{else}}<span class="text-muted-foreground">Never</span>{{end}}</td>
 <td class="p-2 whitespace-nowrap">{{if not .Enabled}}<span class="text-muted-foreground">Disabled</span>{{else if .Next}}{{.Next}}{{else}}<span class="text-muted-foreground">&mdash;</span>{{end}}</td>
@@ -48,10 +62,16 @@
 </div>
 </form>
 {{template "pager" .}}
-{{else if gt .Page 1}}
+{{else if and (gt .Page 1) (not .Filtered)}}
 <div class="mt-6 flex flex-col items-center gap-2 rounded-xl border bg-card px-6 py-16 text-center text-card-foreground shadow-sm">
 <p class="text-sm text-muted-foreground">No jobs on this page.</p>
 <a href="/" class="inline-flex h-8 items-center justify-center gap-1.5 rounded-md border bg-background px-3 text-sm font-medium whitespace-nowrap shadow-xs outline-none transition-all hover:bg-accent hover:text-accent-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 dark:border-input dark:bg-input/30">Back to the first page</a>
+</div>
+{{else if .Filtered}}
+<div class="mt-6 flex flex-col items-center gap-2 rounded-xl border bg-card px-6 py-16 text-center text-card-foreground shadow-sm">
+<h2 class="font-medium">No jobs match</h2>
+<p class="text-sm text-muted-foreground">No job fits the current tag or search.</p>
+<a href="/" class="inline-flex h-8 items-center justify-center gap-1.5 rounded-md border bg-background px-3 text-sm font-medium whitespace-nowrap shadow-xs outline-none transition-all hover:bg-accent hover:text-accent-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 dark:border-input dark:bg-input/30">Clear filters</a>
 </div>
 {{else}}
 <div class="mt-6 flex flex-col items-center gap-2 rounded-xl border bg-card px-6 py-16 text-center text-card-foreground shadow-sm">

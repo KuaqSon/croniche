@@ -48,6 +48,14 @@
 {{end}}
 </div>
 <p class="mt-2 text-sm text-muted-foreground">Variables are shown by name only.</p>
+{{if or .TagsAdded .TagsRemoved}}
+<div class="mt-6 grid max-w-3xl gap-4 sm:grid-cols-2">
+<section aria-labelledby="tags-added-h"><h2 id="tags-added-h" class="text-sm font-medium">Tags added</h2>
+<ul class="mt-2 text-sm font-mono">{{range .TagsAdded}}<li>{{.}}</li>{{else}}<li class="text-muted-foreground">None</li>{{end}}</ul></section>
+<section aria-labelledby="tags-removed-h"><h2 id="tags-removed-h" class="text-sm font-medium">Tags removed</h2>
+<ul class="mt-2 text-sm font-mono">{{range .TagsRemoved}}<li>{{.}}</li>{{else}}<li class="text-muted-foreground">None</li>{{end}}</ul></section>
+</div>
+{{end}}
 
 {{if eq .Change.Status "pending"}}
 <div class="mt-8 flex items-center gap-2">

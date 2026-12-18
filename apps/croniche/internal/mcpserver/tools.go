@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -63,8 +64,10 @@ type idIn struct {
 }
 
 type listJobsIn struct {
-	Enabled *bool `json:"enabled,omitempty" jsonschema:"only enabled (true) or only disabled (false) jobs"`
-	Page    int   `json:"page,omitempty" jsonschema:"page number, from 1; 50 jobs a page"`
+	Enabled *bool  `json:"enabled,omitempty" jsonschema:"only enabled (true) or only disabled (false) jobs"`
+	Tag     string `json:"tag,omitempty" jsonschema:"only jobs with this tag"`
+	Query   string `json:"query,omitempty" jsonschema:"only jobs whose name or command contains this text, ignoring case"`
+	Page    int    `json:"page,omitempty" jsonschema:"page number, from 1; 50 jobs a page"`
 }
 
 type runRef struct {
@@ -79,6 +82,7 @@ type jobItem struct {
 	Schedule string     `json:"schedule"`
 	Timezone string     `json:"timezone"`
 	Enabled  bool       `json:"enabled"`
+	Tags     []string   `json:"tags"`
 	LastRun  *runRef    `json:"last_run,omitempty"`
 	NextRun  *time.Time `json:"next_run,omitempty"`
 }
@@ -101,6 +105,7 @@ type jobOut struct {
 	Variables       []string          `json:"variables" jsonschema:"names of the variables the job gets; values are never shown"`
 	RetryMax        int               `json:"retry_max" jsonschema:"extra attempts after a failed or timed-out run"`
 	RetryBackoffSec int               `json:"retry_backoff_sec" jsonschema:"seconds before the first retry; doubles for each further one, at most 6 hours"`
+	Tags            []string          `json:"tags"`
 	UpdatedAt       time.Time         `json:"updated_at"`
 }
 
@@ -173,13 +178,14 @@ func addTools(srv *mcp.Server, scope string, d *deps) {
 func pageOf(p int) int { return max(p, 1) }
 
 func (d *deps) listJobs(ctx context.Context, _ service.Actor, in listJobsIn) (listJobsOut, error) {
-	// ponytail: filters in memory over every job; a SQL filter when job counts reach thousands
-	all, err := d.svc.ListJobs(ctx, 0, 0)
+	query := strings.TrimSpace(in.Query)
+	if rs := []rune(query); len(rs) > 100 {
+		query = string(rs[:100])
+	}
+	// ponytail: pages in memory over the filtered jobs; SQL paging when job counts reach thousands
+	all, err := d.svc.ListJobs(ctx, service.JobFilter{Tag: strings.ToLower(strings.TrimSpace(in.Tag)), Query: query, Enabled: in.Enabled}, 0, 0)
 	if err != nil {
 		return listJobsOut{}, err
-	}
-	if in.Enabled != nil {
-		all = slices.DeleteFunc(all, func(j service.Job) bool { return j.Enabled != *in.Enabled })
 	}
 	from := min((pageOf(in.Page)-1)*pageSize, len(all))
 	jobs := all[from:min(from+pageSize, len(all))]
@@ -194,7 +200,7 @@ func (d *deps) listJobs(ctx context.Context, _ service.Actor, in listJobsIn) (li
 	}
 	now := d.now()
 	for _, j := range jobs {
-		it := jobItem{ID: j.ID, Name: j.Name, Schedule: j.Schedule, Timezone: j.Timezone, Enabled: j.Enabled}
+		it := jobItem{ID: j.ID, Name: j.Name, Schedule: j.Schedule, Timezone: j.Timezone, Enabled: j.Enabled, Tags: j.Tags}
 		if r, ok := latest[j.ID]; ok {
 			it.LastRun = &runRef{ID: r.ID, Status: r.Status, StartedAt: r.StartedAt}
 		}
@@ -216,7 +222,7 @@ func (d *deps) getJob(ctx context.Context, _ service.Actor, in idIn) (jobOut, er
 	}
 	out := jobOut{ID: j.ID, Name: j.Name, Schedule: j.Schedule, Timezone: j.Timezone, Command: j.Command, Workdir: j.Workdir,
 		Env: j.Env, TimeoutSec: j.TimeoutSec, Enabled: j.Enabled, Variables: []string{},
-		RetryMax: j.RetryMax, RetryBackoffSec: j.RetryBackoffSec, UpdatedAt: j.UpdatedAt}
+		RetryMax: j.RetryMax, RetryBackoffSec: j.RetryBackoffSec, Tags: j.Tags, UpdatedAt: j.UpdatedAt}
 	if out.Env == nil {
 		out.Env = map[string]string{}
 	}
@@ -298,6 +304,7 @@ type createJobIn struct {
 	Variables       []string          `json:"variables,omitempty" jsonschema:"names of variables the job gets"`
 	RetryMax        int               `json:"retry_max,omitempty" jsonschema:"extra attempts after a failed or timed-out run, 0 to 10; default 0"`
 	RetryBackoffSec int               `json:"retry_backoff_sec,omitempty" jsonschema:"seconds before the first retry, 1 to 3600, doubling for each further one; default 60"`
+	Tags            []string          `json:"tags,omitempty" jsonschema:"up to 10 labels of a-z, 0-9, dot, underscore and dash; upper case becomes lower case"`
 }
 
 // updateJobIn sends only what changes; nil means keep the current value.
@@ -314,6 +321,7 @@ type updateJobIn struct {
 	Variables       *[]string          `json:"variables,omitempty" jsonschema:"replaces the variable names; [] removes all"`
 	RetryMax        *int               `json:"retry_max,omitempty" jsonschema:"0 to 10"`
 	RetryBackoffSec *int               `json:"retry_backoff_sec,omitempty" jsonschema:"1 to 3600"`
+	Tags            *[]string          `json:"tags,omitempty" jsonschema:"replaces all tags; [] removes all"`
 }
 
 type proposedOut struct {
@@ -366,7 +374,7 @@ func (d *deps) createJob(ctx context.Context, a service.Actor, in createJobIn) (
 	}
 	job := service.JobInput{Name: in.Name, Schedule: in.Schedule, Timezone: in.Timezone, Command: in.Command, Workdir: in.Workdir,
 		Env: in.Env, TimeoutSec: in.TimeoutSec, Enabled: in.Enabled == nil || *in.Enabled, VariableIDs: ids,
-		RetryMax: in.RetryMax, RetryBackoffSec: in.RetryBackoffSec}
+		RetryMax: in.RetryMax, RetryBackoffSec: in.RetryBackoffSec, Tags: in.Tags}
 	if job.Timezone == "" {
 		job.Timezone = "UTC"
 	}
@@ -409,6 +417,9 @@ func (d *deps) updateJob(ctx context.Context, a service.Actor, in updateJobIn) (
 	}
 	if in.Enabled != nil {
 		job.Enabled = *in.Enabled
+	}
+	if in.Tags != nil {
+		job.Tags = *in.Tags
 	}
 	if in.Variables != nil {
 		if job.VariableIDs, err = d.variableIDs(ctx, *in.Variables); err != nil {

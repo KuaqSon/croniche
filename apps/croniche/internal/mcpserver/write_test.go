@@ -1,6 +1,7 @@
 package mcpserver_test
 
 import (
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -34,7 +35,7 @@ func TestMCPCreateJobPending(t *testing.T) {
 	if res.IsError || out.ChangeID == 0 || out.Status != "pending" || out.Message != "Waiting for approval in the Croniche UI." {
 		t.Fatalf("create_job = %+v %s", out, errText(res))
 	}
-	if jobs, _ := e.svc.ListJobs(t.Context(), 0, 0); len(jobs) != 0 {
+	if jobs, _ := e.svc.ListJobs(t.Context(), service.JobFilter{}, 0, 0); len(jobs) != 0 {
 		t.Fatalf("job exists before approval: %v", jobs)
 	}
 	var ch changeOut
@@ -213,5 +214,62 @@ func TestMCPRetryFields(t *testing.T) {
 	}
 	if res := call(t, cs, "update_job", map[string]any{"id": j.ID, "retry_max": 11}, nil); !strings.HasPrefix(errText(res), "retry_max:") {
 		t.Fatalf("retry_max 11: %q", errText(res))
+	}
+}
+
+func TestMCPListJobsByTag(t *testing.T) {
+	e := newEnv(t, nil)
+	e.job("a", func(in *service.JobInput) { in.Tags = []string{"prod"} })
+	e.job("b", func(in *service.JobInput) { in.Tags = []string{"production"}; in.Enabled = false })
+	e.job("c", nil)
+	_, sec := e.token("write")
+	cs := e.connect(sec)
+	var list struct {
+		Jobs []struct {
+			Name string   `json:"name"`
+			Tags []string `json:"tags"`
+		} `json:"jobs"`
+	}
+	call(t, cs, "list_jobs", map[string]any{"tag": "prod"}, &list)
+	if len(list.Jobs) != 1 || list.Jobs[0].Name != "a" || len(list.Jobs[0].Tags) != 1 {
+		t.Fatalf("tag: %+v", list)
+	}
+	call(t, cs, "list_jobs", map[string]any{"query": "B", "enabled": false}, &list)
+	if len(list.Jobs) != 1 || list.Jobs[0].Name != "b" {
+		t.Fatalf("query: %+v", list)
+	}
+	call(t, cs, "list_jobs", map[string]any{}, &list)
+	if len(list.Jobs) != 3 || list.Jobs[2].Tags == nil {
+		t.Fatalf("all: %+v", list)
+	}
+
+	var got struct {
+		Tags []string `json:"tags"`
+	}
+	call(t, cs, "get_job", map[string]any{"id": 1}, &got)
+	if len(got.Tags) != 1 {
+		t.Fatalf("get_job tags: %+v", got)
+	}
+	var out proposedOut
+	if res := call(t, cs, "create_job", map[string]any{"name": "n", "schedule": "0 2 * * *", "command": "true", "tags": []string{"Ops", "nightly"}}, &out); res.IsError {
+		t.Fatal(errText(res))
+	}
+	if c, _ := e.svc.GetChange(t.Context(), out.ChangeID); !reflect.DeepEqual(c.Proposed.Tags, []string{"nightly", "ops"}) {
+		t.Fatalf("create tags = %+v", c.Proposed.Tags)
+	}
+	call(t, cs, "update_job", map[string]any{"id": 1, "name": "a2"}, &out)
+	if c, _ := e.svc.GetChange(t.Context(), out.ChangeID); !reflect.DeepEqual(c.Proposed.Tags, []string{"prod"}) {
+		t.Fatalf("update keeps tags = %+v", c.Proposed.Tags)
+	}
+	call(t, cs, "update_job", map[string]any{"id": 1, "tags": []string{"x"}}, &out)
+	if c, _ := e.svc.GetChange(t.Context(), out.ChangeID); !reflect.DeepEqual(c.Proposed.Tags, []string{"x"}) {
+		t.Fatalf("update tags = %+v", c.Proposed.Tags)
+	}
+	call(t, cs, "update_job", map[string]any{"id": 1, "tags": []string{}}, &out)
+	if c, _ := e.svc.GetChange(t.Context(), out.ChangeID); len(c.Proposed.Tags) != 0 {
+		t.Fatalf("clear tags = %+v", c.Proposed.Tags)
+	}
+	if res := call(t, cs, "create_job", map[string]any{"name": "z", "schedule": "0 2 * * *", "command": "true", "tags": []string{"bad tag"}}, nil); !strings.HasPrefix(errText(res), "tags:") {
+		t.Fatalf("bad tag: %q", errText(res))
 	}
 }

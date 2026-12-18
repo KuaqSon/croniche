@@ -26,6 +26,7 @@
 <div><dt class="text-muted-foreground">Command</dt><dd class="mt-1"><pre class="overflow-auto whitespace-pre-wrap break-all rounded-lg border bg-muted/50 p-3 font-mono text-xs">{{.Job.Command}}</pre></dd></div>
 <div><dt class="text-muted-foreground">Working directory</dt><dd class="font-mono text-xs">{{if .Job.Workdir}}{{.Job.Workdir}}{{else}}<span class="font-sans text-sm text-muted-foreground">Default</span>{{end}}</dd></div>
 <div><dt class="text-muted-foreground">Timeout</dt><dd>{{.Job.TimeoutSec}} s</dd></div>
+<div><dt class="text-muted-foreground">Tags</dt><dd>{{range .Job.Tags}}<a href="/?tag={{.}}" class="mr-1 inline-flex items-center rounded-md border px-2 py-0.5 text-xs font-medium text-foreground outline-none hover:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring/50">{{.}}</a>{{else}}<span class="text-muted-foreground">None</span>{{end}}</dd></div>
 <div><dt class="text-muted-foreground">Retries</dt><dd>{{if .Job.RetryMax}}{{.Job.RetryMax}}, first after {{.Job.RetryBackoffSec}} s{{else}}<span class="text-muted-foreground">None</span>{{end}}</dd></div>
 <div><dt class="text-muted-foreground">Environment</dt><dd class="font-mono text-xs">{{range $i, $k := .EnvKeys}}{{if $i}}, {{end}}{{$k}}{{else}}<span class="font-sans text-sm text-muted-foreground">None</span>{{end}}</dd></div>
 <div><dt class="text-muted-foreground">Variables</dt><dd class="font-mono text-xs">{{range $i, $k := .VarNames}}{{if $i}}, {{end}}{{$k}}{{else}}<span class="font-sans text-sm text-muted-foreground">None</span>{{end}}</dd></div>

@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/KuaqSon/croniche/apps/croniche/internal/schedule"
 	"github.com/KuaqSon/croniche/apps/croniche/internal/service"
@@ -103,8 +104,22 @@ type jobRow struct {
 
 type jobList struct {
 	pager
-	Rows  []jobRow
-	Error string
+	Rows     []jobRow
+	Error    string
+	Tag, Q   string   // the active filters
+	Tags     []string // every tag in use
+	Filtered bool
+}
+
+const maxSearchRunes = 100
+
+// listFilter reads ?tag= and ?q=; q is trimmed and capped.
+func listFilter(r *http.Request) (tag, q string) {
+	tag, q = strings.TrimSpace(r.FormValue("tag")), strings.TrimSpace(r.FormValue("q"))
+	if rs := []rune(q); len(rs) > maxSearchRunes {
+		q = strings.TrimSpace(string(rs[:maxSearchRunes]))
+	}
+	return tag, q
 }
 
 // pager is the state of a paged list. Query is the filter part of the page links, "" or "k=v&".
@@ -148,12 +163,24 @@ var listErrors = map[string]string{
 
 func (s *server) listPage(w http.ResponseWriter, r *http.Request, msg string) {
 	n := pageNum(r)
-	jobs, err := s.svc.ListJobs(r.Context(), pageSize+1, (n-1)*pageSize)
+	tag, q := listFilter(r)
+	jobs, err := s.svc.ListJobs(r.Context(), service.JobFilter{Tag: tag, Query: q}, pageSize+1, (n-1)*pageSize)
 	if err != nil {
 		fail(w, r, "list jobs", err)
 		return
 	}
-	l := jobList{pager: newPager(n, len(jobs), nil), Error: msg}
+	keep := url.Values{}
+	if tag != "" {
+		keep.Set("tag", tag)
+	}
+	if q != "" {
+		keep.Set("q", q)
+	}
+	l := jobList{pager: newPager(n, len(jobs), keep), Error: msg, Tag: tag, Q: q, Filtered: len(keep) > 0}
+	if l.Tags, err = s.svc.ListTags(r.Context()); err != nil {
+		fail(w, r, "list tags", err)
+		return
+	}
 	jobs = jobs[:min(len(jobs), pageSize)]
 	ids := make([]int64, len(jobs))
 	for i, j := range jobs {
@@ -207,7 +234,7 @@ func (s *server) schedulePreview(w http.ResponseWriter, r *http.Request) {
 var fieldLabels = map[string]string{
 	"name": "Name", "schedule": "Schedule", "timezone": "Timezone", "command": "Command",
 	"workdir": "Working directory", "timeout_sec": "Timeout", "variable_ids": "Variables",
-	"retry_max": "Retries", "retry_backoff_sec": "Retry delay",
+	"tags": "Tags", "retry_max": "Retries", "retry_backoff_sec": "Retry delay",
 	"kind": "Kind", "scope": "Scope", "value": "Value", "description": "Description",
 }
 
@@ -219,6 +246,7 @@ type jobFormData struct {
 	Command, Workdir string
 	Env, Timeout     string
 	Retries, Backoff string
+	Tags             string // as typed: commas and/or spaces
 	Enabled          bool
 	Selected         map[int64]bool
 	Variables        []service.Variable
@@ -260,7 +288,7 @@ func (s *server) editJob(w http.ResponseWriter, r *http.Request) {
 	d := jobFormData{Heading: "Edit job", Action: fmt.Sprintf("/jobs/%d", id), ID: id, Name: j.Name, Schedule: j.Schedule,
 		Timezone: j.Timezone, Command: j.Command, Workdir: j.Workdir, Env: formatEnv(j.Env),
 		Timeout: strconv.Itoa(j.TimeoutSec), Retries: strconv.Itoa(j.RetryMax), Backoff: strconv.Itoa(j.RetryBackoffSec),
-		Enabled: j.Enabled, Selected: map[int64]bool{}}
+		Tags: strings.Join(j.Tags, " "), Enabled: j.Enabled, Selected: map[int64]bool{}}
 	for _, v := range j.VariableIDs {
 		d.Selected[v] = true
 	}
@@ -273,10 +301,12 @@ func readJob(r *http.Request, d *jobFormData) (service.JobInput, error) {
 	d.Name, d.Schedule, d.Timezone = f.Get("name"), f.Get("schedule"), f.Get("timezone")
 	d.Command, d.Workdir, d.Env, d.Timeout = f.Get("command"), f.Get("workdir"), f.Get("env"), f.Get("timeout_sec")
 	d.Retries, d.Backoff = f.Get("retry_max"), f.Get("retry_backoff_sec")
+	d.Tags = f.Get("tags")
 	d.Enabled = f.Get("enabled") != ""
 	d.Selected = map[int64]bool{}
 	in := service.JobInput{Name: d.Name, Schedule: d.Schedule, Timezone: d.Timezone, Command: d.Command,
-		Workdir: strings.TrimSpace(d.Workdir), Enabled: d.Enabled}
+		Workdir: strings.TrimSpace(d.Workdir), Enabled: d.Enabled,
+		Tags: strings.FieldsFunc(d.Tags, func(r rune) bool { return r == ',' || unicode.IsSpace(r) })}
 	for _, v := range f["variable_id"] {
 		id, err := strconv.ParseInt(v, 10, 64)
 		if err != nil {
@@ -377,6 +407,13 @@ func backToList(w http.ResponseWriter, r *http.Request, flag string) {
 	q := url.Values{}
 	if n := pageNum(r); n > 1 {
 		q.Set("page", strconv.Itoa(n))
+	}
+	tag, text := listFilter(r)
+	if tag != "" {
+		q.Set("tag", tag)
+	}
+	if text != "" {
+		q.Set("q", text)
 	}
 	if flag != "" {
 		q.Set("error", flag)

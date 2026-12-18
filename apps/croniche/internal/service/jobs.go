@@ -34,6 +34,13 @@ const (
 	jobTooLarge = "command, working directory, environment and variables must total at most 2 MiB"
 )
 
+const (
+	maxTags   = 10
+	maxTagLen = 32
+)
+
+var tagName = regexp.MustCompile(`^[a-z0-9._-]+$`)
+
 var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 // JobInput's JSON form is what a pending change stores as its payload.
@@ -50,6 +57,15 @@ type JobInput struct {
 	// RetryMax is how many more attempts a failed or timed-out run gets.
 	RetryMax        int `json:"retry_max"`
 	RetryBackoffSec int `json:"retry_backoff_sec"`
+	// Tags are lower-case labels, stored sorted and without duplicates.
+	Tags []string `json:"tags"`
+}
+
+// JobFilter narrows ListJobs; the zero value matches every job.
+type JobFilter struct {
+	Tag     string // one exact tag
+	Query   string // substring of the name or command, ignoring case
+	Enabled *bool
 }
 
 type Job struct {
@@ -120,6 +136,19 @@ func normalizeJob(in *JobInput) error {
 	if in.Env == nil {
 		in.Env = map[string]string{}
 	}
+	tags := make([]string, 0, len(in.Tags))
+	for _, t := range in.Tags {
+		t = strings.ToLower(t)
+		if len(t) > maxTagLen || !tagName.MatchString(t) {
+			return invalid("tags", "must each be 1 to 32 characters from a-z, 0-9, dot, underscore and dash")
+		}
+		tags = append(tags, t)
+	}
+	slices.Sort(tags)
+	in.Tags = slices.Compact(tags)
+	if len(in.Tags) > maxTags {
+		return invalid("tags", "must be at most 10")
+	}
 	in.VariableIDs = slices.Clone(in.VariableIDs)
 	slices.Sort(in.VariableIDs)
 	in.VariableIDs = slices.Compact(in.VariableIDs)
@@ -177,15 +206,15 @@ func setJobVariables(tx *sql.Tx, id int64, ids []int64) error {
 	return nil
 }
 
-const jobCols = `id,name,schedule,timezone,command,workdir,env,timeout_sec,enabled,retry_max,retry_backoff_sec,last_scheduled_at,created_at,updated_at`
+const jobCols = `id,name,schedule,timezone,command,workdir,env,timeout_sec,enabled,retry_max,retry_backoff_sec,tags,last_scheduled_at,created_at,updated_at`
 
 type scanner interface{ Scan(...any) error }
 
 func scanJob(r scanner) (Job, error) {
 	var j Job
-	var env string
+	var env, tags string
 	var en, last, c, u int64
-	if err := r.Scan(&j.ID, &j.Name, &j.Schedule, &j.Timezone, &j.Command, &j.Workdir, &env, &j.TimeoutSec, &en, &j.RetryMax, &j.RetryBackoffSec, &last, &c, &u); err != nil {
+	if err := r.Scan(&j.ID, &j.Name, &j.Schedule, &j.Timezone, &j.Command, &j.Workdir, &env, &j.TimeoutSec, &en, &j.RetryMax, &j.RetryBackoffSec, &tags, &last, &c, &u); err != nil {
 		return j, err
 	}
 	if err := json.Unmarshal([]byte(env), &j.Env); err != nil {
@@ -195,6 +224,10 @@ func scanJob(r scanner) (Job, error) {
 		j.Env = map[string]string{}
 	}
 	j.Enabled = en != 0
+	j.Tags = strings.Fields(tags)
+	if j.Tags == nil {
+		j.Tags = []string{}
+	}
 	j.LastScheduledAt, j.CreatedAt, j.UpdatedAt = fromMS(last), fromMS(c), fromMS(u)
 	j.VariableIDs = []int64{}
 	return j, nil
@@ -226,7 +259,7 @@ func loadJob(tx *sql.Tx, id int64) (Job, error) {
 func jobAudit(j Job) map[string]any {
 	return map[string]any{"id": j.ID, "name": j.Name, "schedule": j.Schedule, "timezone": j.Timezone,
 		"command": j.Command, "workdir": j.Workdir, "env": j.Env, "timeout_sec": j.TimeoutSec,
-		"enabled": j.Enabled, "variable_ids": j.VariableIDs, "retry_max": j.RetryMax, "retry_backoff_sec": j.RetryBackoffSec}
+		"enabled": j.Enabled, "variable_ids": j.VariableIDs, "retry_max": j.RetryMax, "retry_backoff_sec": j.RetryBackoffSec, "tags": j.Tags}
 }
 
 func jobTarget(id int64) string { return fmt.Sprintf("job:%d", id) }
@@ -289,9 +322,9 @@ func (s *Service) createJobTx(tx *sql.Tx, a Actor, in JobInput) (Job, error) {
 		return Job{}, err
 	}
 	now := ms(s.now())
-	res, err := tx.Exec(`INSERT INTO jobs(name,schedule,timezone,command,workdir,env,timeout_sec,enabled,retry_max,retry_backoff_sec,last_scheduled_at,created_at,updated_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`, in.Name, in.Schedule, in.Timezone, in.Command, in.Workdir, string(env),
-		in.TimeoutSec, in.Enabled, in.RetryMax, in.RetryBackoffSec, now, now, now)
+	res, err := tx.Exec(`INSERT INTO jobs(name,schedule,timezone,command,workdir,env,timeout_sec,enabled,retry_max,retry_backoff_sec,tags,last_scheduled_at,created_at,updated_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, in.Name, in.Schedule, in.Timezone, in.Command, in.Workdir, string(env),
+		in.TimeoutSec, in.Enabled, in.RetryMax, in.RetryBackoffSec, strings.Join(in.Tags, " "), now, now, now)
 	if err != nil {
 		return Job{}, err
 	}
@@ -349,8 +382,8 @@ func (s *Service) updateJobTx(tx *sql.Tx, a Actor, old Job, in JobInput) (Job, e
 	if in.Schedule != old.Schedule || in.Timezone != old.Timezone || (in.Enabled && !old.Enabled) {
 		last = ms(s.now())
 	}
-	if _, err := tx.Exec(`UPDATE jobs SET name=?,schedule=?,timezone=?,command=?,workdir=?,env=?,timeout_sec=?,enabled=?,retry_max=?,retry_backoff_sec=?,last_scheduled_at=?,updated_at=? WHERE id=?`,
-		in.Name, in.Schedule, in.Timezone, in.Command, in.Workdir, string(env), in.TimeoutSec, in.Enabled, in.RetryMax, in.RetryBackoffSec, last,
+	if _, err := tx.Exec(`UPDATE jobs SET name=?,schedule=?,timezone=?,command=?,workdir=?,env=?,timeout_sec=?,enabled=?,retry_max=?,retry_backoff_sec=?,tags=?,last_scheduled_at=?,updated_at=? WHERE id=?`,
+		in.Name, in.Schedule, in.Timezone, in.Command, in.Workdir, string(env), in.TimeoutSec, in.Enabled, in.RetryMax, in.RetryBackoffSec, strings.Join(in.Tags, " "), last,
 		s.nextUpdatedAt(old.UpdatedAt), id); err != nil {
 		return Job{}, err
 	}
@@ -472,15 +505,43 @@ func (s *Service) GetJob(ctx context.Context, id int64) (Job, error) {
 	return out, err
 }
 
-// ListJobs returns jobs ordered by name; limit <= 0 means no limit.
-func (s *Service) ListJobs(ctx context.Context, limit, offset int) ([]Job, error) {
+// likeEscaper makes a string literal inside a LIKE pattern that uses ESCAPE '\'.
+var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+
+// where is the WHERE clause of f and its arguments.
+func (f JobFilter) where() (string, []any) {
+	var conds []string
+	var args []any
+	if f.Tag != "" {
+		conds = append(conds, `(' '||tags||' ') LIKE '% '||?||' %' ESCAPE '\'`)
+		args = append(args, likeEscaper.Replace(f.Tag))
+	}
+	if f.Query != "" {
+		q := "%" + likeEscaper.Replace(f.Query) + "%"
+		conds = append(conds, `(name LIKE ? ESCAPE '\' OR command LIKE ? ESCAPE '\')`)
+		args = append(args, q, q)
+	}
+	if f.Enabled != nil {
+		conds = append(conds, `enabled=?`)
+		args = append(args, *f.Enabled)
+	}
+	if len(conds) == 0 {
+		return "", nil
+	}
+	return " WHERE " + strings.Join(conds, " AND "), args
+}
+
+// ListJobs returns the jobs matching f ordered by name; limit <= 0 means no limit.
+func (s *Service) ListJobs(ctx context.Context, f JobFilter, limit, offset int) ([]Job, error) {
 	jobs := []Job{}
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
 		if limit <= 0 {
 			limit = -1
 		}
-		page := ` FROM jobs ORDER BY name LIMIT ? OFFSET ?`
-		rows, err := tx.Query(`SELECT `+jobCols+page, limit, offset)
+		where, args := f.where()
+		args = append(args, limit, offset)
+		page := ` FROM jobs` + where + ` ORDER BY name LIMIT ? OFFSET ?`
+		rows, err := tx.Query(`SELECT `+jobCols+page, args...)
 		if err != nil {
 			return err
 		}
@@ -500,7 +561,7 @@ func (s *Service) ListJobs(ctx context.Context, limit, offset int) ([]Job, error
 		}
 		// one query for the whole page; the connection is free again here
 		vrows, err := tx.Query(`SELECT job_id,variable_id FROM job_variables
-			WHERE job_id IN (SELECT id`+page+`) ORDER BY variable_id`, limit, offset)
+			WHERE job_id IN (SELECT id`+page+`) ORDER BY variable_id`, args...)
 		if err != nil {
 			return err
 		}
@@ -516,4 +577,32 @@ func (s *Service) ListJobs(ctx context.Context, limit, offset int) ([]Job, error
 		return vrows.Err()
 	})
 	return jobs, err
+}
+
+// ListTags returns every tag in use, sorted.
+func (s *Service) ListTags(ctx context.Context) ([]string, error) {
+	set := map[string]bool{}
+	err := s.inTx(ctx, func(tx *sql.Tx) error {
+		rows, err := tx.Query(`SELECT tags FROM jobs WHERE tags<>''`)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var t string
+			if err := rows.Scan(&t); err != nil {
+				return err
+			}
+			for _, tag := range strings.Fields(t) {
+				set[tag] = true
+			}
+		}
+		return rows.Err()
+	})
+	tags := make([]string, 0, len(set))
+	for t := range set {
+		tags = append(tags, t)
+	}
+	slices.Sort(tags)
+	return tags, err
 }

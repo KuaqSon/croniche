@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sort"
 	"strconv"
+	"strings"
 
 	"github.com/KuaqSon/croniche/apps/croniche/internal/service"
 )
@@ -42,6 +43,8 @@ type changeData struct {
 	Rows             []diffRow
 	Added, Removed   []string // variable names
 	Attached         []string // a delete's variables
+	TagsAdded        []string
+	TagsRemoved      []string
 }
 
 func (s *server) tokenNames(r *http.Request) (map[int64]string, error) {
@@ -116,7 +119,7 @@ func fields(in service.JobInput) [][2]string {
 	return [][2]string{
 		{"Name", in.Name}, {"Schedule", in.Schedule}, {"Timezone", in.Timezone}, {"Command", in.Command},
 		{"Workdir", in.Workdir}, {"Timeout (s)", strconv.Itoa(in.TimeoutSec)}, {"Enabled", strconv.FormatBool(in.Enabled)},
-		{"Retries", strconv.Itoa(in.RetryMax)}, {"Retry delay (s)", strconv.Itoa(in.RetryBackoffSec)},
+		{"Tags", strings.Join(in.Tags, " ")}, {"Retries", strconv.Itoa(in.RetryMax)}, {"Retry delay (s)", strconv.Itoa(in.RetryBackoffSec)},
 	}
 }
 
@@ -186,6 +189,20 @@ func (s *server) change(w http.ResponseWriter, r *http.Request) {
 		}
 		row.Changed = c.Action == "update" && !d.JobGone && row.Current != row.Proposed
 		d.Rows = append(d.Rows, row)
+	}
+	if c.Action != "delete" {
+		for _, t := range prop.Tags {
+			if !slices.Contains(cur.Tags, t) {
+				d.TagsAdded = append(d.TagsAdded, t)
+			}
+		}
+		if c.Action == "update" {
+			for _, t := range cur.Tags {
+				if !slices.Contains(prop.Tags, t) {
+					d.TagsRemoved = append(d.TagsRemoved, t)
+				}
+			}
+		}
 	}
 	d.Rows = append(d.Rows, envRows(c.Action, d.JobGone, cur.Env, prop.Env)...)
 	if c.Action == "update" || c.Action == "create" {

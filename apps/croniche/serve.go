@@ -113,7 +113,7 @@ func serve(ctx context.Context, c serveConfig) error {
 	}
 	sched := jobScheduler{schedule.New(svc.Fire)}
 	svc.SetScheduler(sched)
-	jobs, err := svc.ListJobs(ctx, 0, 0)
+	jobs, err := svc.ListJobs(ctx, service.JobFilter{}, 0, 0)
 	if err != nil {
 		return startupErr(ctx, "load jobs", err)
 	}

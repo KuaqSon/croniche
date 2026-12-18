@@ -371,3 +371,27 @@ func TestChangeDiffRetryFields(t *testing.T) {
 		}
 	}
 }
+
+func TestChangeDiffTags(t *testing.T) {
+	e := newEnv(t)
+	c := withCookie(e.login())
+	in := jobIn("backup")
+	in.Tags = []string{"keepme", "oldtag"}
+	j, err := e.svc.CreateJob(t.Context(), user1, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	up := in
+	up.Tags = []string{"keepme", "newtag"}
+	if _, err := e.svc.ProposeUpdate(t.Context(), e.agent(), j.ID, j.UpdatedAt, up); err != nil {
+		t.Fatal(err)
+	}
+	b := e.do("GET", "/changes/1", nil, c).Body.String()
+	i, k, r, o := strings.Index(b, "Tags added"), strings.Index(b, "newtag</li>"), strings.Index(b, "Tags removed"), strings.LastIndex(b, "oldtag</li>")
+	if i < 0 || k < i || r < k || o < r {
+		t.Errorf("tag diff missing or misplaced (%d %d %d %d): %s", i, k, r, o, b)
+	}
+	if strings.Count(b, "keepme</li>") != 0 {
+		t.Error("unchanged tag listed as changed")
+	}
+}

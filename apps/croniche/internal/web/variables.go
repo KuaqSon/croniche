@@ -31,7 +31,7 @@ func usedByJobs(v service.Variable, names map[int64]string) []jobRef {
 }
 
 func (s *server) jobNames(r *http.Request) (map[int64]string, error) {
-	jobs, err := s.svc.ListJobs(r.Context(), 0, 0)
+	jobs, err := s.svc.ListJobs(r.Context(), service.JobFilter{}, 0, 0)
 	names := make(map[int64]string, len(jobs))
 	for _, j := range jobs {
 		names[j.ID] = j.Name
