@@ -181,3 +181,32 @@ func TestChangePasswordBusy(t *testing.T) {
 	}
 	t.Fatal("never got the busy answer")
 }
+
+func TestChangePasswordRateLimited(t *testing.T) {
+	e := newEnv(t)
+	c := withCookie(e.login())
+	for i := range maxFailures {
+		if w := e.do("POST", "/settings/password", pwForm("wrong", "a brand new passphrase", "a brand new passphrase"), c); w.Code != 422 {
+			t.Fatalf("attempt %d: %d", i, w.Code)
+		}
+	}
+	w := e.do("POST", "/settings/password", pwForm(adminPass, "a brand new passphrase", "a brand new passphrase"), c)
+	if w.Code != 429 || w.Header().Get("Retry-After") == "" || !strings.Contains(w.Body.String(), "Too many failed attempts") {
+		t.Fatalf("limited: %d %q %s", w.Code, w.Header().Get("Retry-After"), w.Body)
+	}
+}
+
+// Only a failed send is a bad gateway; an internal error such as an unreadable token is a 500.
+func TestTelegramTestInternalErrorIs500(t *testing.T) {
+	e := telegramEnv(t, 200)
+	c := withCookie(e.login())
+	if w := e.do("POST", "/settings/telegram", url.Values{"chat_id": {"12345"}, "token": {testToken}}, c); w.Code != 303 {
+		t.Fatalf("save: %d", w.Code)
+	}
+	if _, err := e.st.DB.ExecContext(t.Context(), `UPDATE settings SET value=x'00' WHERE key='telegram_token'`); err != nil {
+		t.Fatal(err)
+	}
+	if w := e.do("POST", "/settings/telegram/test", url.Values{}, c); w.Code != 500 || strings.Contains(w.Body.String(), "decrypt") {
+		t.Fatalf("internal: %d %s", w.Code, w.Body)
+	}
+}

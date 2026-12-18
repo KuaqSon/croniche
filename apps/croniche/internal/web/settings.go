@@ -2,9 +2,11 @@ package web
 
 import (
 	"errors"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/KuaqSon/croniche/apps/croniche/internal/service"
 )
@@ -135,7 +137,7 @@ func (s *server) telegramTest(w http.ResponseWriter, r *http.Request) {
 		s.settingsForm(w, r, http.StatusUnprocessableEntity, func(d *settingsData) { d.TelegramError = msg })
 		return
 	}
-	if r.Context().Err() != nil {
+	if r.Context().Err() != nil || !strings.HasPrefix(err.Error(), "telegram:") {
 		fail(w, r, "telegram test", err)
 		return
 	}
@@ -160,17 +162,29 @@ func (s *server) changePassword(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie(cookieName); err == nil {
 		keep = c.Value
 	}
+	ip := clientIP(r)
+	if wait, ok := s.lim.take(ip); !ok {
+		w.Header().Set("Retry-After", strconv.Itoa(int((wait+time.Second-1)/time.Second)))
+		s.settingsForm(w, r, http.StatusTooManyRequests, func(d *settingsData) {
+			d.Errors = map[string]string{"password": "Too many failed attempts. Try again later."}
+		})
+		return
+	}
 	switch err := s.svc.ChangePassword(r.Context(), keep, current, next); {
 	case err == nil:
+		s.lim.clear(ip)
 		savedRedirect(w, r, "password")
 	case errors.Is(err, service.ErrBadLogin):
+		slog.Warn("password change failed", "ip", ip.String())
 		fail422("current", "Current password is wrong")
 	case errors.Is(err, service.ErrBusy):
+		s.lim.giveBack(ip)
 		w.Header().Set("Retry-After", "5")
 		s.settingsForm(w, r, http.StatusServiceUnavailable, func(d *settingsData) {
 			d.Errors = map[string]string{"password": "The server is busy. Try again in a moment."}
 		})
 	default:
+		s.lim.giveBack(ip)
 		s.invalidField(w, r, "change password", err, func(*settingsData) {}, nil)
 	}
 }
