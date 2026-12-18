@@ -97,7 +97,7 @@ systemctl restart croniche-runner.service croniche.service
 croniche version
 ```
 
-Jobs that are running at that moment are recorded as `interrupted`. Jobs, variables, sessions and `/var/lib/croniche/secret.key` are kept. If a release changes the files in `deploy/`, install the units again and run `systemctl daemon-reload` before the restart.
+Jobs that are running at that moment are recorded as `interrupted`. Retries still waiting for their delay are dropped; the next scheduled run of the job starts as usual. Jobs, variables, sessions and `/var/lib/croniche/secret.key` are kept. If a release changes the files in `deploy/`, install the units again and run `systemctl daemon-reload` before the restart.
 
 ## Backup and restore
 

@@ -45,6 +45,20 @@
 <input id="timeout_sec" name="timeout_sec" value="{{.Timeout}}" inputmode="numeric" required autocomplete="off" class="h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-base shadow-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 md:text-sm dark:bg-input/30"{{if index .Errors "timeout_sec"}} aria-invalid="true" aria-describedby="timeout_sec-error"{{end}}>
 {{with index .Errors "timeout_sec"}}<p id="timeout_sec-error" class="text-sm text-destructive">{{.}}</p>{{end}}
 </div>
+<div class="grid gap-4 sm:grid-cols-2">
+<div class="grid gap-2">
+<label for="retry_max" class="text-sm font-medium leading-none">Retries</label>
+<input id="retry_max" name="retry_max" value="{{.Retries}}" inputmode="numeric" required autocomplete="off" class="h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-base shadow-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 md:text-sm dark:bg-input/30"{{if index .Errors "retry_max"}} aria-invalid="true" aria-describedby="retry_max-error"{{end}}>
+<p class="text-sm text-muted-foreground">Extra attempts after a failure or timeout, 0 to 10.</p>
+{{with index .Errors "retry_max"}}<p id="retry_max-error" class="text-sm text-destructive">{{.}}</p>{{end}}
+</div>
+<div class="grid gap-2">
+<label for="retry_backoff_sec" class="text-sm font-medium leading-none">Retry delay (s)</label>
+<input id="retry_backoff_sec" name="retry_backoff_sec" value="{{.Backoff}}" inputmode="numeric" required autocomplete="off" class="h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-base shadow-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 md:text-sm dark:bg-input/30"{{if index .Errors "retry_backoff_sec"}} aria-invalid="true" aria-describedby="retry_backoff_sec-error"{{end}}>
+<p class="text-sm text-muted-foreground">Doubles before each further retry, up to 6 hours. Waiting retries are dropped when Croniche restarts.</p>
+{{with index .Errors "retry_backoff_sec"}}<p id="retry_backoff_sec-error" class="text-sm text-destructive">{{.}}</p>{{end}}
+</div>
+</div>
 <div class="flex items-center gap-2">
 <input id="enabled" name="enabled" value="1" type="checkbox"{{if .Enabled}} checked{{end}} class="size-4 rounded-[4px] border border-input accent-primary">
 <label for="enabled" class="text-sm font-medium leading-none">Enabled</label>

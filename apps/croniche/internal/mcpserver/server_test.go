@@ -91,7 +91,7 @@ func (e *env) token(scope string) (service.Token, string) {
 
 func (e *env) job(name string, mod func(*service.JobInput)) service.Job {
 	e.t.Helper()
-	in := service.JobInput{Name: name, Schedule: "0 12 * * *", Timezone: "UTC", Command: "true", TimeoutSec: 60, Enabled: true}
+	in := service.JobInput{Name: name, Schedule: "0 12 * * *", Timezone: "UTC", Command: "true", TimeoutSec: 60, Enabled: true, RetryBackoffSec: 60}
 	if mod != nil {
 		mod(&in)
 	}

@@ -173,3 +173,45 @@ func TestMCPStaleVisible(t *testing.T) {
 		t.Fatalf("get_change = %+v", ch)
 	}
 }
+
+func TestMCPRetryFields(t *testing.T) {
+	e := newEnv(t, nil)
+	j := e.job("j", func(in *service.JobInput) { in.RetryMax, in.RetryBackoffSec, in.Workdir = 2, 30, "/tmp" })
+	_, sec := e.token("write")
+	cs := e.connect(sec)
+	var got struct {
+		RetryMax        int `json:"retry_max"`
+		RetryBackoffSec int `json:"retry_backoff_sec"`
+	}
+	if res := call(t, cs, "get_job", map[string]any{"id": j.ID}, &got); res.IsError || got.RetryMax != 2 || got.RetryBackoffSec != 30 {
+		t.Fatalf("get_job = %+v %s", got, errText(res))
+	}
+
+	var out proposedOut
+	if res := call(t, cs, "update_job", map[string]any{"id": j.ID, "retry_max": 5}, &out); res.IsError {
+		t.Fatal(errText(res))
+	}
+	c, _ := e.svc.GetChange(t.Context(), out.ChangeID)
+	want := j.JobInput
+	want.RetryMax = 5
+	if c.Proposed.RetryMax != 5 || c.Proposed.RetryBackoffSec != 30 || c.Proposed.Command != want.Command ||
+		c.Proposed.Workdir != "/tmp" || c.Proposed.TimeoutSec != want.TimeoutSec || c.Proposed.Name != want.Name {
+		t.Fatalf("proposed = %+v", c.Proposed)
+	}
+	call(t, cs, "update_job", map[string]any{"id": j.ID, "retry_backoff_sec": 90}, &out)
+	if c, _ = e.svc.GetChange(t.Context(), out.ChangeID); c.Proposed.RetryMax != 2 || c.Proposed.RetryBackoffSec != 90 {
+		t.Fatalf("backoff only = %+v", c.Proposed)
+	}
+
+	call(t, cs, "create_job", map[string]any{"name": "n", "schedule": "0 2 * * *", "command": "true"}, &out)
+	if c, _ = e.svc.GetChange(t.Context(), out.ChangeID); c.Proposed.RetryMax != 0 || c.Proposed.RetryBackoffSec != 60 {
+		t.Fatalf("create defaults = %+v", c.Proposed)
+	}
+	call(t, cs, "create_job", map[string]any{"name": "m", "schedule": "0 2 * * *", "command": "true", "retry_max": 3, "retry_backoff_sec": 10}, &out)
+	if c, _ = e.svc.GetChange(t.Context(), out.ChangeID); c.Proposed.RetryMax != 3 || c.Proposed.RetryBackoffSec != 10 {
+		t.Fatalf("create = %+v", c.Proposed)
+	}
+	if res := call(t, cs, "update_job", map[string]any{"id": j.ID, "retry_max": 11}, nil); !strings.HasPrefix(errText(res), "retry_max:") {
+		t.Fatalf("retry_max 11: %q", errText(res))
+	}
+}

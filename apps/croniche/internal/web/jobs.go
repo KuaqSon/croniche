@@ -207,6 +207,7 @@ func (s *server) schedulePreview(w http.ResponseWriter, r *http.Request) {
 var fieldLabels = map[string]string{
 	"name": "Name", "schedule": "Schedule", "timezone": "Timezone", "command": "Command",
 	"workdir": "Working directory", "timeout_sec": "Timeout", "variable_ids": "Variables",
+	"retry_max": "Retries", "retry_backoff_sec": "Retry delay",
 	"kind": "Kind", "scope": "Scope", "value": "Value", "description": "Description",
 }
 
@@ -217,6 +218,7 @@ type jobFormData struct {
 	Timezone         string
 	Command, Workdir string
 	Env, Timeout     string
+	Retries, Backoff string
 	Enabled          bool
 	Selected         map[int64]bool
 	Variables        []service.Variable
@@ -237,7 +239,7 @@ func (s *server) showForm(w http.ResponseWriter, r *http.Request, status int, d 
 
 func (s *server) newJob(w http.ResponseWriter, r *http.Request) {
 	s.showForm(w, r, http.StatusOK, jobFormData{Heading: "New job", Action: "/jobs", Timezone: defaultTimezone,
-		Timeout: strconv.Itoa(defaultTimeout), Enabled: true})
+		Timeout: strconv.Itoa(defaultTimeout), Retries: "0", Backoff: strconv.Itoa(service.DefaultRetryBackoffSec), Enabled: true})
 }
 
 func (s *server) editJob(w http.ResponseWriter, r *http.Request) {
@@ -257,7 +259,8 @@ func (s *server) editJob(w http.ResponseWriter, r *http.Request) {
 	}
 	d := jobFormData{Heading: "Edit job", Action: fmt.Sprintf("/jobs/%d", id), ID: id, Name: j.Name, Schedule: j.Schedule,
 		Timezone: j.Timezone, Command: j.Command, Workdir: j.Workdir, Env: formatEnv(j.Env),
-		Timeout: strconv.Itoa(j.TimeoutSec), Enabled: j.Enabled, Selected: map[int64]bool{}}
+		Timeout: strconv.Itoa(j.TimeoutSec), Retries: strconv.Itoa(j.RetryMax), Backoff: strconv.Itoa(j.RetryBackoffSec),
+		Enabled: j.Enabled, Selected: map[int64]bool{}}
 	for _, v := range j.VariableIDs {
 		d.Selected[v] = true
 	}
@@ -269,6 +272,7 @@ func readJob(r *http.Request, d *jobFormData) (service.JobInput, error) {
 	f := r.PostForm
 	d.Name, d.Schedule, d.Timezone = f.Get("name"), f.Get("schedule"), f.Get("timezone")
 	d.Command, d.Workdir, d.Env, d.Timeout = f.Get("command"), f.Get("workdir"), f.Get("env"), f.Get("timeout_sec")
+	d.Retries, d.Backoff = f.Get("retry_max"), f.Get("retry_backoff_sec")
 	d.Enabled = f.Get("enabled") != ""
 	d.Selected = map[int64]bool{}
 	in := service.JobInput{Name: d.Name, Schedule: d.Schedule, Timezone: d.Timezone, Command: d.Command,
@@ -285,8 +289,23 @@ func readJob(r *http.Request, d *jobFormData) (service.JobInput, error) {
 	if in.TimeoutSec, err = strconv.Atoi(strings.TrimSpace(d.Timeout)); err != nil {
 		return in, &service.ValidationError{Field: "timeout_sec", Message: "must be a whole number"}
 	}
+	// a form from before retries existed has neither field
+	if in.RetryMax, err = intOr(d.Retries, 0); err != nil {
+		return in, &service.ValidationError{Field: "retry_max", Message: "must be a whole number"}
+	}
+	if in.RetryBackoffSec, err = intOr(d.Backoff, service.DefaultRetryBackoffSec); err != nil {
+		return in, &service.ValidationError{Field: "retry_backoff_sec", Message: "must be a whole number"}
+	}
 	in.Env, err = parseEnv(d.Env)
 	return in, err
+}
+
+// intOr parses a whole number, or returns def for a blank field.
+func intOr(s string, def int) (int, error) {
+	if s = strings.TrimSpace(s); s == "" {
+		return def, nil
+	}
+	return strconv.Atoi(s)
 }
 
 // saveJob handles create (id == 0) and update.

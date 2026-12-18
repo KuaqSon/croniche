@@ -76,6 +76,7 @@ func (s *server) jobDetail(w http.ResponseWriter, r *http.Request) {
 type runDetail struct {
 	Run       service.Run
 	JobName   string
+	Attempts  int // the most attempts the run's job allows now, at least the run's own
 	Log       string
 	Truncated bool
 	Gone      bool
@@ -105,7 +106,7 @@ func (s *server) runDetail(w http.ResponseWriter, r *http.Request) {
 		fail(w, r, "get job", err)
 		return
 	}
-	d := runDetail{Run: run, JobName: j.Name}
+	d := runDetail{Run: run, JobName: j.Name, Attempts: max(j.RetryMax+1, run.Attempt)}
 	d.Log, d.Truncated, err = s.svc.ReadRunLogTail(r.Context(), id, logTail)
 	switch {
 	case errors.Is(err, service.ErrLogGone):

@@ -103,7 +103,7 @@ func seedJobs(t *testing.T, data, key, secretValue string, jobs ...service.JobIn
 		t.Fatal(err)
 	}
 	for i, j := range jobs {
-		j.Schedule, j.Timezone, j.TimeoutSec, j.Enabled = "* * * * *", "UTC", 600, true
+		j.Schedule, j.Timezone, j.TimeoutSec, j.Enabled, j.RetryBackoffSec = "* * * * *", "UTC", 600, true, 60
 		if i == 0 {
 			j.VariableIDs = []int64{v.ID}
 		}

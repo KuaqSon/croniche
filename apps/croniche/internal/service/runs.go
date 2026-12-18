@@ -28,6 +28,7 @@ type Run struct {
 	ExitCode                *int
 	MissedCount             int
 	LogBytes                int64
+	Attempt                 int // 1 for the first try, then 2, 3, … for retries
 }
 
 // errNotResponding ends a run whose runner is still silent well after the job's timeout.
@@ -46,6 +47,7 @@ const (
 // unix milliseconds, the precision the database keeps; hasAt is false for manual runs.
 type busyEntry struct {
 	deleting bool
+	noRetry  bool // the job changed during the run, so a failure is not retried
 	hasAt    bool
 	at       int64
 }
@@ -56,6 +58,11 @@ type busyEntry struct {
 func (s *Service) claim(id int64, at *time.Time) claimResult {
 	s.runMu.Lock()
 	defer s.runMu.Unlock()
+	return s.claimLocked(id, at)
+}
+
+// claimLocked is claim for a caller that holds runMu.
+func (s *Service) claimLocked(id int64, at *time.Time) claimResult {
 	if s.closing {
 		return rejected
 	}
@@ -85,25 +92,41 @@ func (s *Service) release(id int64) {
 }
 
 // Fire starts a scheduled run and returns at once. A job that is still running
-// gets a skipped row instead; a disabled or deleted job gets nothing.
+// gets a skipped row instead; a disabled or deleted job gets nothing. The new
+// instant replaces a retry still waiting from an earlier one.
 func (s *Service) Fire(jobID int64, scheduledAt time.Time) {
-	switch s.claim(jobID, &scheduledAt) {
+	s.runMu.Lock()
+	s.stopRetryLocked(jobID)
+	r := s.claimLocked(jobID, &scheduledAt)
+	s.runMu.Unlock()
+	s.start(jobID, r, "schedule", &scheduledAt, 1)
+}
+
+// start acts on a claim made without an actor, by Fire or a retry: it runs
+// the attempt in the background when claimed and records it as skipped when busy.
+func (s *Service) start(jobID int64, r claimResult, trigger string, at *time.Time, attempt int) {
+	switch r {
 	case claimed:
 		go func() {
 			defer s.wg.Done()
-			defer s.release(jobID)
-			l, ok, err := s.begin(s.runCtx, jobID, "schedule", &scheduledAt, nil)
-			if err != nil {
-				slog.Error("start scheduled run", "job", jobID, "err", err)
-			} else if ok {
-				s.execute(jobID, l)
-			} else if l.runID != 0 {
-				s.alert(l.runID)
+			l, ok, err := s.begin(s.runCtx, jobID, trigger, at, nil, attempt)
+			switch {
+			case err != nil:
+				s.release(jobID)
+				slog.Error("start run", "job", jobID, "attempt", attempt, "err", err)
+			case ok:
+				status, shutdown := s.execute(jobID, l)
+				s.finish(jobID, l, status, shutdown)
+			default:
+				s.release(jobID)
+				if l.runID != 0 {
+					s.alert(l.runID)
+				}
 			}
 		}()
 	case busy:
 		defer s.wg.Done()
-		if err := s.recordSkipped(jobID, scheduledAt); err != nil {
+		if err := s.recordSkipped(jobID, trigger, at, attempt); err != nil {
 			slog.Error("record skipped run", "job", jobID, "err", err)
 		}
 	}
@@ -124,7 +147,7 @@ func (s *Service) RunNow(ctx context.Context, a Actor, jobID int64) (int64, erro
 		}
 		return 0, ErrJobRunning
 	}
-	l, ok, err := s.begin(ctx, jobID, "manual", nil, &a)
+	l, ok, err := s.begin(ctx, jobID, "manual", nil, &a, 1)
 	if err != nil || !ok {
 		s.release(jobID)
 		if err == nil && l.runID != 0 {
@@ -135,8 +158,8 @@ func (s *Service) RunNow(ctx context.Context, a Actor, jobID int64) (int64, erro
 	}
 	go func() {
 		defer s.wg.Done()
-		defer s.release(jobID)
-		s.execute(jobID, l)
+		status, shutdown := s.execute(jobID, l)
+		s.finish(jobID, l, status, shutdown)
 	}()
 	return l.runID, nil
 }
@@ -145,6 +168,11 @@ type launch struct {
 	runID   int64
 	req     runner.Request
 	secrets []string
+
+	trigger              string
+	at                   *time.Time
+	attempt              int
+	retryMax, backoffSec int
 }
 
 type varValue struct {
@@ -153,15 +181,16 @@ type varValue struct {
 }
 
 // begin loads the job with its variables and records the run in one transaction.
-// ok is false when there is nothing to execute: a disabled job on a schedule, a
-// repeated scheduled instant, or a run recorded as failed before it started.
-func (s *Service) begin(ctx context.Context, id int64, trigger string, at *time.Time, a *Actor) (l launch, ok bool, err error) {
+// ok is false when there is nothing to execute: a disabled job on a schedule or
+// a retry, a repeated scheduled instant, or a run recorded as failed before it started.
+func (s *Service) begin(ctx context.Context, id int64, trigger string, at *time.Time, a *Actor, attempt int) (l launch, ok bool, err error) {
+	unattended := trigger == "schedule" || attempt > 1
 	err = s.inTx(ctx, func(tx *sql.Tx) error {
 		job, err := loadJob(tx, id)
 		if err != nil {
 			return err
 		}
-		if trigger == "schedule" && !job.Enabled {
+		if unattended && !job.Enabled {
 			return nil
 		}
 		vars, err := jobVariables(tx, id)
@@ -191,7 +220,7 @@ func (s *Service) begin(ctx context.Context, id int64, trigger string, at *time.
 		if status == "running" && jobBytes(job.Command, job.Workdir, env) > maxJobBytes {
 			status, reason = "failed", jobTooLarge
 		}
-		runID, inserted, err := insertRun(tx, id, trigger, at, status, reason, ms(s.now()), 0)
+		runID, inserted, err := insertRun(tx, id, trigger, at, attempt, status, reason, ms(s.now()), 0)
 		if err != nil || !inserted {
 			return err
 		}
@@ -206,14 +235,19 @@ func (s *Service) begin(ctx context.Context, id int64, trigger string, at *time.
 			}
 		}
 		l.runID = runID
+		retryMax := job.RetryMax
+		if !job.Enabled {
+			retryMax = 0 // a retry would not run, so this attempt is the last
+		}
 		if status == "running" {
 			ok = true
 			l = launch{runID: runID, secrets: secrets, req: runner.Request{
-				Command: job.Command, Workdir: job.Workdir, Env: env, TimeoutSec: job.TimeoutSec}}
+				Command: job.Command, Workdir: job.Workdir, Env: env, TimeoutSec: job.TimeoutSec},
+				trigger: trigger, at: at, attempt: attempt, retryMax: retryMax, backoffSec: job.RetryBackoffSec}
 		}
 		return nil
 	})
-	if errors.Is(err, ErrNotFound) && trigger == "schedule" {
+	if errors.Is(err, ErrNotFound) && unattended {
 		err = nil
 	}
 	if err != nil {
@@ -240,8 +274,8 @@ func jobVariables(tx *sql.Tx, jobID int64) ([]varValue, error) {
 	return out, rows.Err()
 }
 
-// insertRun adds a row; inserted is false when the scheduled instant already has one.
-func insertRun(tx *sql.Tx, jobID int64, trigger string, at *time.Time, status, reason string, now int64, missed int) (id int64, inserted bool, err error) {
+// insertRun adds a row; inserted is false when the scheduled instant already has that attempt.
+func insertRun(tx *sql.Tx, jobID int64, trigger string, at *time.Time, attempt int, status, reason string, now int64, missed int) (id int64, inserted bool, err error) {
 	var sched, finished any
 	if at != nil {
 		sched = ms(*at)
@@ -249,8 +283,8 @@ func insertRun(tx *sql.Tx, jobID int64, trigger string, at *time.Time, status, r
 	if status != "running" {
 		finished = now
 	}
-	res, err := tx.Exec(`INSERT INTO runs(job_id,trigger,scheduled_at,started_at,finished_at,status,reason,missed_count)
-		VALUES(?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`, jobID, trigger, sched, now, finished, status, reason, missed)
+	res, err := tx.Exec(`INSERT INTO runs(job_id,trigger,scheduled_at,attempt,started_at,finished_at,status,reason,missed_count)
+		VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`, jobID, trigger, sched, attempt, now, finished, status, reason, missed)
 	if err != nil {
 		return 0, false, err
 	}
@@ -267,7 +301,7 @@ func advance(tx *sql.Tx, jobID int64, t time.Time) error {
 	return err
 }
 
-func (s *Service) recordSkipped(id int64, at time.Time) error {
+func (s *Service) recordSkipped(id int64, trigger string, at *time.Time, attempt int) error {
 	return s.inTx(s.runCtx, func(tx *sql.Tx) error {
 		job, err := loadJob(tx, id)
 		if errors.Is(err, ErrNotFound) || (err == nil && !job.Enabled) {
@@ -276,15 +310,19 @@ func (s *Service) recordSkipped(id int64, at time.Time) error {
 		if err != nil {
 			return err
 		}
-		if _, _, err := insertRun(tx, id, "schedule", &at, "skipped", "previous run still running", ms(s.now()), 0); err != nil {
+		if _, _, err := insertRun(tx, id, trigger, at, attempt, "skipped", "previous run still running", ms(s.now()), 0); err != nil {
 			return err
 		}
-		return advance(tx, id, at)
+		if at == nil {
+			return nil
+		}
+		return advance(tx, id, *at)
 	})
 }
 
-// execute runs the job and records the outcome. The job stays reserved by the caller until it returns.
-func (s *Service) execute(jobID int64, l launch) {
+// execute runs the job and records the outcome; shutdown reports a run cut
+// short by Shutdown. The job stays reserved by the caller until it returns.
+func (s *Service) execute(jobID int64, l launch) (status string, shutdown bool) {
 	rel := logRel(jobID, l.runID)
 	lw := runlog.New(filepath.Join(s.dir, rel), runlog.MaxBytes)
 	m := secret.NewMasker(lw, l.secrets)
@@ -296,9 +334,8 @@ func (s *Service) execute(jobID int64, l launch) {
 	m.Close() // flush the masker's tail into the writer before closing it
 	lw.Close()
 
-	var status, reason string
+	var reason string
 	var exit *int
-	shutdown := false
 	switch {
 	case err == nil:
 		exit = &res.ExitCode
@@ -338,9 +375,6 @@ func (s *Service) execute(jobID int64, l launch) {
 		status, reason, exit, ms(s.now()), path, lw.Size(), l.runID)
 	// Off the caller's path so the job is released at once; the caller's wg count
 	// is still held, so Add cannot race with Shutdown's Wait.
-	if status != "success" && !shutdown { // a shutdown interruption is not worth an alert
-		s.alert(l.runID)
-	}
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
@@ -348,6 +382,7 @@ func (s *Service) execute(jobID int64, l launch) {
 			slog.Error("trim run logs", "err", err)
 		}
 	}()
+	return status, shutdown
 }
 
 // recordResult runs the update until it succeeds, waiting longer after each
@@ -371,10 +406,14 @@ func (s *Service) recordResult(runID int64, status, update string, args ...any) 
 	}
 }
 
-// Shutdown stops new runs, cancels the ones in flight and waits for them to be recorded.
+// Shutdown stops new runs, drops pending retries, cancels the runs in flight
+// and waits for them to be recorded.
 func (s *Service) Shutdown() {
 	s.runMu.Lock()
 	s.closing = true
+	for id := range s.retries {
+		s.stopRetryLocked(id)
+	}
 	s.runMu.Unlock()
 	s.cancel()
 	s.wg.Wait()
@@ -450,7 +489,7 @@ func (s *Service) RecordMissed(ctx context.Context) error {
 			if n == 0 {
 				continue
 			}
-			if _, _, err := insertRun(tx, j.ID, "schedule", &last, "missed", "", ms(now), n); err != nil {
+			if _, _, err := insertRun(tx, j.ID, "schedule", &last, 1, "missed", "", ms(now), n); err != nil {
 				return err
 			}
 			if err := advance(tx, j.ID, last); err != nil {
@@ -461,13 +500,13 @@ func (s *Service) RecordMissed(ctx context.Context) error {
 	})
 }
 
-const runCols = `id,job_id,trigger,status,reason,scheduled_at,started_at,finished_at,exit_code,missed_count,log_bytes`
+const runCols = `id,job_id,trigger,status,reason,scheduled_at,started_at,finished_at,exit_code,missed_count,log_bytes,attempt`
 
 func scanRun(sc interface{ Scan(...any) error }) (Run, error) {
 	var r Run
 	var sched, fin, exit sql.NullInt64
 	var started int64
-	if err := sc.Scan(&r.ID, &r.JobID, &r.Trigger, &r.Status, &r.Reason, &sched, &started, &fin, &exit, &r.MissedCount, &r.LogBytes); err != nil {
+	if err := sc.Scan(&r.ID, &r.JobID, &r.Trigger, &r.Status, &r.Reason, &sched, &started, &fin, &exit, &r.MissedCount, &r.LogBytes, &r.Attempt); err != nil {
 		return Run{}, err
 	}
 	r.StartedAt = fromMS(started)

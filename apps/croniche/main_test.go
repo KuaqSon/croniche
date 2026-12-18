@@ -210,7 +210,7 @@ func seedBareJob(t *testing.T, data, name string) {
 	}
 	defer st.Close()
 	_, err = service.New(service.Config{Store: st}).CreateJob(context.Background(), service.Actor{Type: "user", ID: 1},
-		service.JobInput{Name: name, Schedule: "* * * * *", Timezone: "UTC", Command: "true", TimeoutSec: 60, Enabled: true})
+		service.JobInput{Name: name, Schedule: "* * * * *", Timezone: "UTC", Command: "true", TimeoutSec: 60, Enabled: true, RetryBackoffSec: 60})
 	if err != nil {
 		t.Fatal(err)
 	}

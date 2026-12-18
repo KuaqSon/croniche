@@ -13,6 +13,7 @@
 <h2 id="run-h" class="sr-only">Run details</h2>
 <dl class="grid gap-4 px-6 text-sm sm:grid-cols-2 lg:grid-cols-4">
 <div><dt class="text-muted-foreground">Trigger</dt><dd>{{.Run.Trigger}}</dd></div>
+{{if gt .Attempts 1}}<div><dt class="text-muted-foreground">Attempt</dt><dd>Attempt {{.Run.Attempt}} of {{.Attempts}}</dd></div>{{end}}
 <div><dt class="text-muted-foreground">Started</dt><dd>{{ts .Run.StartedAt}}</dd></div>
 <div><dt class="text-muted-foreground">Finished</dt><dd>{{tsp .Run.FinishedAt}}</dd></div>
 <div><dt class="text-muted-foreground">Duration</dt><dd>{{dur .Run.StartedAt .Run.FinishedAt}}</dd></div>

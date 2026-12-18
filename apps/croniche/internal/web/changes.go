@@ -116,6 +116,7 @@ func fields(in service.JobInput) [][2]string {
 	return [][2]string{
 		{"Name", in.Name}, {"Schedule", in.Schedule}, {"Timezone", in.Timezone}, {"Command", in.Command},
 		{"Workdir", in.Workdir}, {"Timeout (s)", strconv.Itoa(in.TimeoutSec)}, {"Enabled", strconv.FormatBool(in.Enabled)},
+		{"Retries", strconv.Itoa(in.RetryMax)}, {"Retry delay (s)", strconv.Itoa(in.RetryBackoffSec)},
 	}
 }
 

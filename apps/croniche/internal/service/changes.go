@@ -44,6 +44,9 @@ func scanChange(r scanner) (Change, error) {
 	if err := r.Scan(&c.ID, &jobID, &c.Action, &payload, &base, &c.TokenID, &c.Status, &c.Reason, &created, &reviewed); err != nil {
 		return c, err
 	}
+	if c.Action != "delete" {
+		c.Proposed.RetryBackoffSec = DefaultRetryBackoffSec // a payload from before retries existed has none
+	}
 	if err := json.Unmarshal([]byte(payload), &c.Proposed); err != nil {
 		return c, err
 	}

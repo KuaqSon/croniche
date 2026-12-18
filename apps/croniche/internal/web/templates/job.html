@@ -26,6 +26,7 @@
 <div><dt class="text-muted-foreground">Command</dt><dd class="mt-1"><pre class="overflow-auto whitespace-pre-wrap break-all rounded-lg border bg-muted/50 p-3 font-mono text-xs">{{.Job.Command}}</pre></dd></div>
 <div><dt class="text-muted-foreground">Working directory</dt><dd class="font-mono text-xs">{{if .Job.Workdir}}{{.Job.Workdir}}{{else}}<span class="font-sans text-sm text-muted-foreground">Default</span>{{end}}</dd></div>
 <div><dt class="text-muted-foreground">Timeout</dt><dd>{{.Job.TimeoutSec}} s</dd></div>
+<div><dt class="text-muted-foreground">Retries</dt><dd>{{if .Job.RetryMax}}{{.Job.RetryMax}}, first after {{.Job.RetryBackoffSec}} s{{else}}<span class="text-muted-foreground">None</span>{{end}}</dd></div>
 <div><dt class="text-muted-foreground">Environment</dt><dd class="font-mono text-xs">{{range $i, $k := .EnvKeys}}{{if $i}}, {{end}}{{$k}}{{else}}<span class="font-sans text-sm text-muted-foreground">None</span>{{end}}</dd></div>
 <div><dt class="text-muted-foreground">Variables</dt><dd class="font-mono text-xs">{{range $i, $k := .VarNames}}{{if $i}}, {{end}}{{$k}}{{else}}<span class="font-sans text-sm text-muted-foreground">None</span>{{end}}</dd></div>
 </dl>

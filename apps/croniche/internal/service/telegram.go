@@ -176,8 +176,8 @@ func (s *Service) sendTelegram(ctx context.Context, chat, token, text string) er
 	return nil
 }
 
-// alert sends a message for a run that ended failed, timeout or interrupted; the
-// caller decides that. It must hold a wg count, so the Add below cannot race with Shutdown's Wait.
+// alert sends a message for a run that ended failed, timeout or interrupted and
+// will not be retried; the caller decides that. It must hold a wg count, so the Add below cannot race with Shutdown's Wait.
 func (s *Service) alert(runID int64) {
 	s.wg.Add(1)
 	go func() {

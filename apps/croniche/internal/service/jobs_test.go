@@ -30,7 +30,7 @@ func (f *fakeSched) Remove(id int64) {
 }
 
 func goodJob(name string) JobInput {
-	return JobInput{Name: name, Schedule: "*/5 * * * *", Timezone: "UTC", Command: "echo hi", TimeoutSec: 60, Enabled: true}
+	return JobInput{Name: name, Schedule: "*/5 * * * *", Timezone: "UTC", Command: "echo hi", TimeoutSec: 60, Enabled: true, RetryBackoffSec: 60}
 }
 
 func mustJob(t *testing.T, s *Service, name string) Job {

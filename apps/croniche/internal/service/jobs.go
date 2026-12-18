@@ -20,9 +20,13 @@ import (
 )
 
 const (
-	maxCommandBytes = 100 * 1024 // Linux caps a single argument at 128 KiB
-	maxTimeoutSec   = 7 * 24 * 3600
-	maxJobBytes     = 2 << 20 // command, workdir and environment together; the runner caps the encoded request
+	maxCommandBytes    = 100 * 1024 // Linux caps a single argument at 128 KiB
+	maxTimeoutSec      = 7 * 24 * 3600
+	maxRetries         = 10
+	maxRetryBackoffSec = 3600
+	// DefaultRetryBackoffSec is the first retry's delay when none is given.
+	DefaultRetryBackoffSec = 60
+	maxJobBytes            = 2 << 20 // command, workdir and environment together; the runner caps the encoded request
 )
 
 const (
@@ -43,6 +47,9 @@ type JobInput struct {
 	TimeoutSec  int               `json:"timeout_sec"`
 	Enabled     bool              `json:"enabled"`
 	VariableIDs []int64           `json:"variable_ids"`
+	// RetryMax is how many more attempts a failed or timed-out run gets.
+	RetryMax        int `json:"retry_max"`
+	RetryBackoffSec int `json:"retry_backoff_sec"`
 }
 
 type Job struct {
@@ -91,6 +98,10 @@ func normalizeJob(in *JobInput) error {
 		return invalid("workdir", "must be an absolute path")
 	case in.TimeoutSec < 1 || in.TimeoutSec > maxTimeoutSec:
 		return invalid("timeout_sec", "must be between 1 and 604800")
+	case in.RetryMax < 0 || in.RetryMax > maxRetries:
+		return invalid("retry_max", "must be between 0 and 10")
+	case in.RetryBackoffSec < 1 || in.RetryBackoffSec > maxRetryBackoffSec:
+		return invalid("retry_backoff_sec", "must be between 1 and 3600")
 	}
 	for k, v := range in.Env {
 		if !envName.MatchString(k) {
@@ -166,7 +177,7 @@ func setJobVariables(tx *sql.Tx, id int64, ids []int64) error {
 	return nil
 }
 
-const jobCols = `id,name,schedule,timezone,command,workdir,env,timeout_sec,enabled,last_scheduled_at,created_at,updated_at`
+const jobCols = `id,name,schedule,timezone,command,workdir,env,timeout_sec,enabled,retry_max,retry_backoff_sec,last_scheduled_at,created_at,updated_at`
 
 type scanner interface{ Scan(...any) error }
 
@@ -174,7 +185,7 @@ func scanJob(r scanner) (Job, error) {
 	var j Job
 	var env string
 	var en, last, c, u int64
-	if err := r.Scan(&j.ID, &j.Name, &j.Schedule, &j.Timezone, &j.Command, &j.Workdir, &env, &j.TimeoutSec, &en, &last, &c, &u); err != nil {
+	if err := r.Scan(&j.ID, &j.Name, &j.Schedule, &j.Timezone, &j.Command, &j.Workdir, &env, &j.TimeoutSec, &en, &j.RetryMax, &j.RetryBackoffSec, &last, &c, &u); err != nil {
 		return j, err
 	}
 	if err := json.Unmarshal([]byte(env), &j.Env); err != nil {
@@ -215,7 +226,7 @@ func loadJob(tx *sql.Tx, id int64) (Job, error) {
 func jobAudit(j Job) map[string]any {
 	return map[string]any{"id": j.ID, "name": j.Name, "schedule": j.Schedule, "timezone": j.Timezone,
 		"command": j.Command, "workdir": j.Workdir, "env": j.Env, "timeout_sec": j.TimeoutSec,
-		"enabled": j.Enabled, "variable_ids": j.VariableIDs}
+		"enabled": j.Enabled, "variable_ids": j.VariableIDs, "retry_max": j.RetryMax, "retry_backoff_sec": j.RetryBackoffSec}
 }
 
 func jobTarget(id int64) string { return fmt.Sprintf("job:%d", id) }
@@ -226,7 +237,11 @@ func (s *Service) nextUpdatedAt(prev time.Time) int64 {
 }
 
 // notify tells the scheduler about committed jobs; the caller holds jobMu.
+// A changed job also loses its pending retry.
 func (s *Service) notify(jobs ...Job) error {
+	for _, j := range jobs {
+		s.cancelRetries(j.ID)
+	}
 	if s.sched == nil {
 		return nil
 	}
@@ -274,9 +289,9 @@ func (s *Service) createJobTx(tx *sql.Tx, a Actor, in JobInput) (Job, error) {
 		return Job{}, err
 	}
 	now := ms(s.now())
-	res, err := tx.Exec(`INSERT INTO jobs(name,schedule,timezone,command,workdir,env,timeout_sec,enabled,last_scheduled_at,created_at,updated_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?)`, in.Name, in.Schedule, in.Timezone, in.Command, in.Workdir, string(env),
-		in.TimeoutSec, in.Enabled, now, now, now)
+	res, err := tx.Exec(`INSERT INTO jobs(name,schedule,timezone,command,workdir,env,timeout_sec,enabled,retry_max,retry_backoff_sec,last_scheduled_at,created_at,updated_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`, in.Name, in.Schedule, in.Timezone, in.Command, in.Workdir, string(env),
+		in.TimeoutSec, in.Enabled, in.RetryMax, in.RetryBackoffSec, now, now, now)
 	if err != nil {
 		return Job{}, err
 	}
@@ -334,8 +349,8 @@ func (s *Service) updateJobTx(tx *sql.Tx, a Actor, old Job, in JobInput) (Job, e
 	if in.Schedule != old.Schedule || in.Timezone != old.Timezone || (in.Enabled && !old.Enabled) {
 		last = ms(s.now())
 	}
-	if _, err := tx.Exec(`UPDATE jobs SET name=?,schedule=?,timezone=?,command=?,workdir=?,env=?,timeout_sec=?,enabled=?,last_scheduled_at=?,updated_at=? WHERE id=?`,
-		in.Name, in.Schedule, in.Timezone, in.Command, in.Workdir, string(env), in.TimeoutSec, in.Enabled, last,
+	if _, err := tx.Exec(`UPDATE jobs SET name=?,schedule=?,timezone=?,command=?,workdir=?,env=?,timeout_sec=?,enabled=?,retry_max=?,retry_backoff_sec=?,last_scheduled_at=?,updated_at=? WHERE id=?`,
+		in.Name, in.Schedule, in.Timezone, in.Command, in.Workdir, string(env), in.TimeoutSec, in.Enabled, in.RetryMax, in.RetryBackoffSec, last,
 		s.nextUpdatedAt(old.UpdatedAt), id); err != nil {
 		return Job{}, err
 	}
@@ -380,6 +395,7 @@ func (s *Service) reserveDelete(id int64) error {
 		return ErrJobRunning
 	}
 	s.busy[id] = busyEntry{deleting: true}
+	s.stopRetryLocked(id)
 	return nil
 }
 

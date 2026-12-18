@@ -89,17 +89,19 @@ type listJobsOut struct {
 }
 
 type jobOut struct {
-	ID         int64             `json:"id"`
-	Name       string            `json:"name"`
-	Schedule   string            `json:"schedule"`
-	Timezone   string            `json:"timezone"`
-	Command    string            `json:"command"`
-	Workdir    string            `json:"workdir"`
-	Env        map[string]string `json:"env"`
-	TimeoutSec int               `json:"timeout_sec"`
-	Enabled    bool              `json:"enabled"`
-	Variables  []string          `json:"variables" jsonschema:"names of the variables the job gets; values are never shown"`
-	UpdatedAt  time.Time         `json:"updated_at"`
+	ID              int64             `json:"id"`
+	Name            string            `json:"name"`
+	Schedule        string            `json:"schedule"`
+	Timezone        string            `json:"timezone"`
+	Command         string            `json:"command"`
+	Workdir         string            `json:"workdir"`
+	Env             map[string]string `json:"env"`
+	TimeoutSec      int               `json:"timeout_sec"`
+	Enabled         bool              `json:"enabled"`
+	Variables       []string          `json:"variables" jsonschema:"names of the variables the job gets; values are never shown"`
+	RetryMax        int               `json:"retry_max" jsonschema:"extra attempts after a failed or timed-out run"`
+	RetryBackoffSec int               `json:"retry_backoff_sec" jsonschema:"seconds before the first retry; doubles for each further one, at most 6 hours"`
+	UpdatedAt       time.Time         `json:"updated_at"`
 }
 
 type listRunsIn struct {
@@ -213,7 +215,8 @@ func (d *deps) getJob(ctx context.Context, _ service.Actor, in idIn) (jobOut, er
 		return jobOut{}, err
 	}
 	out := jobOut{ID: j.ID, Name: j.Name, Schedule: j.Schedule, Timezone: j.Timezone, Command: j.Command, Workdir: j.Workdir,
-		Env: j.Env, TimeoutSec: j.TimeoutSec, Enabled: j.Enabled, Variables: []string{}, UpdatedAt: j.UpdatedAt}
+		Env: j.Env, TimeoutSec: j.TimeoutSec, Enabled: j.Enabled, Variables: []string{},
+		RetryMax: j.RetryMax, RetryBackoffSec: j.RetryBackoffSec, UpdatedAt: j.UpdatedAt}
 	if out.Env == nil {
 		out.Env = map[string]string{}
 	}
@@ -284,29 +287,33 @@ func (d *deps) runNow(ctx context.Context, a service.Actor, in idIn) (runNowOut,
 }
 
 type createJobIn struct {
-	Name       string            `json:"name"`
-	Schedule   string            `json:"schedule" jsonschema:"5-field cron expression"`
-	Timezone   string            `json:"timezone,omitempty" jsonschema:"IANA time zone; default UTC"`
-	Command    string            `json:"command"`
-	Workdir    string            `json:"workdir,omitempty" jsonschema:"absolute path"`
-	Env        map[string]string `json:"env,omitempty"`
-	TimeoutSec int               `json:"timeout_sec,omitempty" jsonschema:"default 3600"`
-	Enabled    *bool             `json:"enabled,omitempty" jsonschema:"default true"`
-	Variables  []string          `json:"variables,omitempty" jsonschema:"names of variables the job gets"`
+	Name            string            `json:"name"`
+	Schedule        string            `json:"schedule" jsonschema:"5-field cron expression"`
+	Timezone        string            `json:"timezone,omitempty" jsonschema:"IANA time zone; default UTC"`
+	Command         string            `json:"command"`
+	Workdir         string            `json:"workdir,omitempty" jsonschema:"absolute path"`
+	Env             map[string]string `json:"env,omitempty"`
+	TimeoutSec      int               `json:"timeout_sec,omitempty" jsonschema:"default 3600"`
+	Enabled         *bool             `json:"enabled,omitempty" jsonschema:"default true"`
+	Variables       []string          `json:"variables,omitempty" jsonschema:"names of variables the job gets"`
+	RetryMax        int               `json:"retry_max,omitempty" jsonschema:"extra attempts after a failed or timed-out run, 0 to 10; default 0"`
+	RetryBackoffSec int               `json:"retry_backoff_sec,omitempty" jsonschema:"seconds before the first retry, 1 to 3600, doubling for each further one; default 60"`
 }
 
 // updateJobIn sends only what changes; nil means keep the current value.
 type updateJobIn struct {
-	ID         int64              `json:"id" jsonschema:"job id"`
-	Name       *string            `json:"name,omitempty"`
-	Schedule   *string            `json:"schedule,omitempty"`
-	Timezone   *string            `json:"timezone,omitempty"`
-	Command    *string            `json:"command,omitempty"`
-	Workdir    *string            `json:"workdir,omitempty"`
-	Env        *map[string]string `json:"env,omitempty" jsonschema:"replaces all env values; {} clears"`
-	TimeoutSec *int               `json:"timeout_sec,omitempty"`
-	Enabled    *bool              `json:"enabled,omitempty"`
-	Variables  *[]string          `json:"variables,omitempty" jsonschema:"replaces the variable names; [] removes all"`
+	ID              int64              `json:"id" jsonschema:"job id"`
+	Name            *string            `json:"name,omitempty"`
+	Schedule        *string            `json:"schedule,omitempty"`
+	Timezone        *string            `json:"timezone,omitempty"`
+	Command         *string            `json:"command,omitempty"`
+	Workdir         *string            `json:"workdir,omitempty"`
+	Env             *map[string]string `json:"env,omitempty" jsonschema:"replaces all env values; {} clears"`
+	TimeoutSec      *int               `json:"timeout_sec,omitempty"`
+	Enabled         *bool              `json:"enabled,omitempty"`
+	Variables       *[]string          `json:"variables,omitempty" jsonschema:"replaces the variable names; [] removes all"`
+	RetryMax        *int               `json:"retry_max,omitempty" jsonschema:"0 to 10"`
+	RetryBackoffSec *int               `json:"retry_backoff_sec,omitempty" jsonschema:"1 to 3600"`
 }
 
 type proposedOut struct {
@@ -358,12 +365,16 @@ func (d *deps) createJob(ctx context.Context, a service.Actor, in createJobIn) (
 		return proposedOut{}, err
 	}
 	job := service.JobInput{Name: in.Name, Schedule: in.Schedule, Timezone: in.Timezone, Command: in.Command, Workdir: in.Workdir,
-		Env: in.Env, TimeoutSec: in.TimeoutSec, Enabled: in.Enabled == nil || *in.Enabled, VariableIDs: ids}
+		Env: in.Env, TimeoutSec: in.TimeoutSec, Enabled: in.Enabled == nil || *in.Enabled, VariableIDs: ids,
+		RetryMax: in.RetryMax, RetryBackoffSec: in.RetryBackoffSec}
 	if job.Timezone == "" {
 		job.Timezone = "UTC"
 	}
 	if job.TimeoutSec == 0 {
 		job.TimeoutSec = 3600
+	}
+	if job.RetryBackoffSec == 0 {
+		job.RetryBackoffSec = service.DefaultRetryBackoffSec
 	}
 	return proposed(d.svc.ProposeCreate(ctx, a, job))
 }
@@ -389,6 +400,12 @@ func (d *deps) updateJob(ctx context.Context, a service.Actor, in updateJobIn) (
 	}
 	if in.TimeoutSec != nil {
 		job.TimeoutSec = *in.TimeoutSec
+	}
+	if in.RetryMax != nil {
+		job.RetryMax = *in.RetryMax
+	}
+	if in.RetryBackoffSec != nil {
+		job.RetryBackoffSec = *in.RetryBackoffSec
 	}
 	if in.Enabled != nil {
 		job.Enabled = *in.Enabled

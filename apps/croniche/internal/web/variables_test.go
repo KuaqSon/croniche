@@ -115,7 +115,7 @@ func TestVariableInUse(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err = e.svc.CreateJob(t.Context(), user1, service.JobInput{Name: "backup", Schedule: "0 12 * * *", Timezone: "UTC",
-		Command: "true", TimeoutSec: 60, Enabled: true, VariableIDs: []int64{v.ID}}); err != nil {
+		Command: "true", TimeoutSec: 60, Enabled: true, VariableIDs: []int64{v.ID}, RetryBackoffSec: 60}); err != nil {
 		t.Fatal(err)
 	}
 	if w := e.do("GET", "/variables", nil, c); !strings.Contains(w.Body.String(), `href="/jobs/1"`) || !strings.Contains(w.Body.String(), "backup") {

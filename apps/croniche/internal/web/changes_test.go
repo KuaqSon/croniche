@@ -21,7 +21,7 @@ func (e *env) agent() service.Actor {
 }
 
 func jobIn(name string) service.JobInput {
-	return service.JobInput{Name: name, Schedule: "0 12 * * *", Timezone: "UTC", Command: "true", TimeoutSec: 60, Enabled: true}
+	return service.JobInput{Name: name, Schedule: "0 12 * * *", Timezone: "UTC", Command: "true", TimeoutSec: 60, Enabled: true, RetryBackoffSec: 60}
 }
 
 func TestChangesList(t *testing.T) {
@@ -349,5 +349,25 @@ func TestChangeWarnsWhenJobEdited(t *testing.T) {
 	}
 	if b := e.do("GET", "/changes/1", nil, c).Body.String(); !strings.Contains(b, warn) {
 		t.Errorf("no warning after the job was edited:\n%s", b)
+	}
+}
+
+func TestChangeDiffRetryFields(t *testing.T) {
+	e := newEnv(t)
+	c := withCookie(e.login())
+	j, err := e.svc.CreateJob(t.Context(), user1, jobIn("j"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	up := jobIn("j")
+	up.RetryMax, up.RetryBackoffSec = 3, 45
+	if _, err := e.svc.ProposeUpdate(t.Context(), e.agent(), j.ID, j.UpdatedAt, up); err != nil {
+		t.Fatal(err)
+	}
+	b := e.do("GET", "/changes/1", nil, c).Body.String()
+	for _, s := range []string{"Retries", "Retry delay (s)", ">3<", ">45<"} {
+		if !strings.Contains(b, s) {
+			t.Errorf("diff lacks %q", s)
+		}
 	}
 }

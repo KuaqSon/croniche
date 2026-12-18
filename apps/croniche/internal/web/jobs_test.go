@@ -37,7 +37,7 @@ func jobForm(name string) url.Values {
 func (e *env) newJob(name string) service.Job {
 	e.t.Helper()
 	j, err := e.svc.CreateJob(e.t.Context(), user1, service.JobInput{Name: name, Schedule: "0 12 * * *", Timezone: "UTC",
-		Command: "true", TimeoutSec: 60, Enabled: true})
+		Command: "true", TimeoutSec: 60, Enabled: true, RetryBackoffSec: 60})
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -149,7 +149,7 @@ func TestJobListShowsStateAndPages(t *testing.T) {
 	c = withCookie(e.login())
 	j := e.newJob("ran")
 	_, err := e.svc.CreateJob(t.Context(), user1, service.JobInput{Name: "tokyo", Schedule: "0 12 * * *", Timezone: "Asia/Tokyo",
-		Command: "true", TimeoutSec: 60, Enabled: true})
+		Command: "true", TimeoutSec: 60, Enabled: true, RetryBackoffSec: 60})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -296,5 +296,58 @@ func TestToggleReturnsToJobPage(t *testing.T) {
 	}
 	if body := e.do("GET", "/jobs/1", nil, c).Body.String(); !strings.Contains(body, `name="return" value="/jobs/1"`) {
 		t.Fatalf("job page lacks the return field")
+	}
+}
+
+func TestJobFormRetryFields(t *testing.T) {
+	e := newEnvRunner(t, printRunner("x\n"))
+	c := withCookie(e.login())
+	body := e.do("GET", "/jobs/new", nil, c).Body.String()
+	for _, want := range []string{"Retries", "Retry delay (s)", `name="retry_max" value="0"`, `name="retry_backoff_sec" value="60"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("new form lacks %q", want)
+		}
+	}
+	v := jobForm("backup")
+	v.Set("retry_max", "2")
+	v.Set("retry_backoff_sec", "30")
+	if w := e.do("POST", "/jobs", v, c); w.Code != 303 {
+		t.Fatalf("create: %d %s", w.Code, w.Body)
+	}
+	j, _ := e.svc.GetJob(t.Context(), 1)
+	if j.RetryMax != 2 || j.RetryBackoffSec != 30 {
+		t.Fatalf("job = %+v", j)
+	}
+	body = e.do("GET", "/jobs/1/edit", nil, c).Body.String()
+	if !strings.Contains(body, `name="retry_max" value="2"`) || !strings.Contains(body, `name="retry_backoff_sec" value="30"`) {
+		t.Errorf("edit form: %s", body)
+	}
+	if body = e.do("GET", "/jobs/1", nil, c).Body.String(); !strings.Contains(body, "Retries") || !strings.Contains(body, "2, first after 30 s") {
+		t.Errorf("job page lacks the retry setting")
+	}
+	for field, bad := range map[string]string{"retry_max": "11", "retry_backoff_sec": "0"} {
+		v := jobForm("other")
+		v.Set(field, bad)
+		w := e.do("POST", "/jobs", v, c)
+		if w.Code != 422 || !strings.Contains(w.Body.String(), `aria-describedby="`+field+`-error"`) {
+			t.Errorf("%s=%s: %d", field, bad, w.Code)
+		}
+	}
+	v = jobForm("noretry")
+	v.Set("retry_max", "x")
+	if w := e.do("POST", "/jobs", v, c); w.Code != 422 || !strings.Contains(w.Body.String(), "Retries must be a whole number") {
+		t.Errorf("non-number: %d", w.Code)
+	}
+
+	id, err := e.svc.RunNow(t.Context(), user1, j.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.svc.Shutdown()
+	if _, err := e.st.DB.Exec(`UPDATE runs SET attempt=2 WHERE id=?`, id); err != nil {
+		t.Fatal(err)
+	}
+	if body := e.do("GET", fmt.Sprintf("/runs/%d", id), nil, c).Body.String(); !strings.Contains(body, "Attempt 2 of 3") {
+		t.Errorf("run page lacks the attempt")
 	}
 }

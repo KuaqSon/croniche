@@ -39,8 +39,11 @@ type Service struct {
 
 	runnerMargin time.Duration // how long past a job's timeout the runner may take to answer
 
+	afterFunc func(time.Duration, func()) *time.Timer // time.AfterFunc; tests replace it
+
 	runMu   sync.Mutex
-	busy    map[int64]busyEntry // jobs with a run in flight or a delete in progress
+	busy    map[int64]busyEntry     // jobs with a run in flight or a delete in progress
+	retries map[int64]*pendingRetry // the next attempt of a job's failed run, waiting for its timer
 	closing bool
 	wg      sync.WaitGroup // started runs; Add only under runMu while !closing
 	runCtx  context.Context
@@ -61,7 +64,7 @@ func New(c Config) *Service {
 	}
 	runCtx, cancel := context.WithCancel(context.Background())
 	return &Service{db: c.Store.DB, box: c.Box, runner: c.Runner, now: now, dir: c.Store.Dir, telegramAPI: c.TelegramAPI,
-		runnerMargin: time.Minute, busy: map[int64]busyEntry{}, runCtx: runCtx, cancel: cancel,
+		runnerMargin: time.Minute, busy: map[int64]busyEntry{}, retries: map[int64]*pendingRetry{}, afterFunc: time.AfterFunc, runCtx: runCtx, cancel: cancel,
 		hashSlot: make(chan struct{}, 1)}
 }
 

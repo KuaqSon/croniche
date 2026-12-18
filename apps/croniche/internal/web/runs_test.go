@@ -50,7 +50,7 @@ func TestJobDetail(t *testing.T) {
 	}
 	j, err := e.svc.CreateJob(t.Context(), user1, service.JobInput{Name: "backup", Schedule: "0 12 * * *", Timezone: "Asia/Tokyo",
 		Command: "echo backup-cmd", Workdir: "/srv/data", Env: map[string]string{"TOKEN_NAME": "hunter2"}, TimeoutSec: 90,
-		Enabled: true, VariableIDs: []int64{v.ID}})
+		Enabled: true, VariableIDs: []int64{v.ID}, RetryBackoffSec: 60})
 	if err != nil {
 		t.Fatal(err)
 	}
