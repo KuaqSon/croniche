@@ -194,7 +194,7 @@ func TestLoginFlow(t *testing.T) {
 	}
 
 	w = e.do("GET", "/", nil, withCookie(c.Value))
-	if w.Code != 200 || !strings.Contains(w.Body.String(), "<h1 class=\"text-3xl font-bold tracking-tight\">Jobs</h1>") || !strings.Contains(w.Body.String(), "admin") || !strings.HasPrefix(w.Header().Get("Content-Type"), "text/html; charset=utf-8") {
+	if w.Code != 200 || !strings.Contains(w.Body.String(), ">Jobs</h1>") || !strings.Contains(w.Body.String(), ">admin</span>") || !strings.HasPrefix(w.Header().Get("Content-Type"), "text/html; charset=utf-8") {
 		t.Fatalf("home: %d %s", w.Code, w.Body)
 	}
 	if w = e.do("GET", "/login", nil, withCookie(c.Value)); w.Code != 303 || location(w) != "/" {
@@ -361,12 +361,12 @@ func TestLoginLogHasNoCredentials(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
 	t.Cleanup(func() { slog.SetDefault(old) })
 	e := newEnv(t)
-	e.do("POST", "/login", creds("someone-else", "hunter2-wrong"))
+	e.do("POST", "/login", creds("zz-nobody-user", "zz-wrong-pass-9"))
 	e.do("POST", "/login", creds(adminName, adminPass))
 	if !strings.Contains(buf.String(), "login") {
 		t.Fatalf("expected login log lines, got %q", buf.String())
 	}
-	for _, secret := range []string{"someone-else", "hunter2-wrong", adminName, adminPass} {
+	for _, secret := range []string{"zz-nobody-user", "zz-wrong-pass-9", adminName, adminPass} {
 		if strings.Contains(buf.String(), secret) {
 			t.Errorf("log contains %q:\n%s", secret, buf.String())
 		}

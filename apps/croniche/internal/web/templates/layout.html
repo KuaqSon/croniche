@@ -12,11 +12,11 @@
 <body>
 <header class="border-b">
 <nav class="mx-auto flex h-14 max-w-screen-xl items-center gap-6 px-4 md:px-8" aria-label="Main">
-<a href="/" class="font-semibold">Croniche</a>
-<a href="/" class="text-sm font-medium {{if eq .Nav "jobs"}}text-foreground{{else}}text-muted-foreground hover:text-foreground{{end}}"{{if eq .Nav "jobs"}} aria-current="page"{{end}}>Jobs</a>
-<a href="/variables" class="text-sm font-medium {{if eq .Nav "variables"}}text-foreground{{else}}text-muted-foreground hover:text-foreground{{end}}"{{if eq .Nav "variables"}} aria-current="page"{{end}}>Variables</a>
-<a href="/audit" class="text-sm font-medium {{if eq .Nav "audit"}}text-foreground{{else}}text-muted-foreground hover:text-foreground{{end}}"{{if eq .Nav "audit"}} aria-current="page"{{end}}>Audit</a>
-<a href="/settings" class="text-sm font-medium {{if eq .Nav "settings"}}text-foreground{{else}}text-muted-foreground hover:text-foreground{{end}}"{{if eq .Nav "settings"}} aria-current="page"{{end}}>Settings</a>
+<a href="/" class="rounded-md font-semibold outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50">Croniche</a>
+<a href="/" class="rounded-md text-sm font-medium outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 {{if eq .Nav "jobs"}}text-foreground{{else}}text-muted-foreground hover:text-foreground{{end}}"{{if eq .Nav "jobs"}} aria-current="page"{{end}}>Jobs</a>
+<a href="/variables" class="rounded-md text-sm font-medium outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 {{if eq .Nav "variables"}}text-foreground{{else}}text-muted-foreground hover:text-foreground{{end}}"{{if eq .Nav "variables"}} aria-current="page"{{end}}>Variables</a>
+<a href="/audit" class="rounded-md text-sm font-medium outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 {{if eq .Nav "audit"}}text-foreground{{else}}text-muted-foreground hover:text-foreground{{end}}"{{if eq .Nav "audit"}} aria-current="page"{{end}}>Audit</a>
+<a href="/settings" class="rounded-md text-sm font-medium outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 {{if eq .Nav "settings"}}text-foreground{{else}}text-muted-foreground hover:text-foreground{{end}}"{{if eq .Nav "settings"}} aria-current="page"{{end}}>Settings</a>
 <div class="ml-auto flex items-center gap-2 text-sm">
 <span class="text-muted-foreground">{{.User.Username}}</span>
 <form method="post" action="/logout">

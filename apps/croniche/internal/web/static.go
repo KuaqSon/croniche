@@ -51,7 +51,11 @@ func isStatic(r *http.Request) bool {
 }
 
 func serveStatic(w http.ResponseWriter, r *http.Request) {
-	f := staticFiles[r.URL.Path]
+	f, ok := staticFiles[r.URL.Path]
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
 	h := w.Header()
 	h.Set("Content-Type", f.ctype)
 	h.Set("Cache-Control", "public, max-age=31536000, immutable")

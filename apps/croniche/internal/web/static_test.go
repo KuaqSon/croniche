@@ -28,6 +28,12 @@ func TestStaticIsPublicButExact(t *testing.T) {
 			t.Fatalf("%s: %d %q", p, w.Code, location(w))
 		}
 	}
+	tok := e.login()
+	for _, p := range []string{"/static/x.css", "/static/"} {
+		if w := e.do("GET", p, nil, withCookie(tok)); w.Code != http.StatusNotFound {
+			t.Fatalf("signed-in %s: %d", p, w.Code)
+		}
+	}
 	if w := e.do("POST", "/static/app.css", url.Values{}); w.Code != http.StatusUnauthorized {
 		t.Fatalf("POST static: %d", w.Code)
 	}
