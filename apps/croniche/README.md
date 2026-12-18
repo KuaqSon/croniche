@@ -9,7 +9,7 @@ nginx terminates TLS in front of it. Why it is laid out this way: [ADR 0001](../
 - Linux with systemd (tested with systemd 255 on Ubuntu 24.04), amd64 or arm64.
 - Go 1.26 or newer on the machine that builds the binary.
 - nginx and certbot, and a DNS name that points at the server.
-- Nothing listening on `127.0.0.1:890`.
+- Nothing listening on port 890: `ss -ltn 'sport = :890'` prints only the header line.
 - `sysctl net.ipv4.ip_unprivileged_port_start` prints `1024` (the default). A lower value would let a job bind port 890 while `serve` is stopped.
 
 ## Install
@@ -24,7 +24,7 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags "-s -w" -o croniche .
 
 Copy the `croniche` binary and the `deploy/` directory to the server. Run every command below as root, from the directory that holds them.
 
-**1. Users.** `croniche` runs `serve` and owns the data. `deploy` runs the jobs: it must not be root, must not have sudo, and must not be in group `croniche`. To run jobs as an existing user instead, skip the second line and change `User=` in `deploy/croniche-runner.service`.
+**1. Users.** `croniche` runs `serve` and owns the data. `deploy` runs the jobs: it must not be root, must not have sudo, and must not be in group `croniche`. To run jobs as an existing user instead, skip the second line and do not edit the shipped unit, because installing the units again on upgrade would overwrite it. Run `systemctl edit croniche-runner.service` and enter `[Service]` and `User=<name>`.
 
 ```sh
 useradd --system --no-create-home --shell /usr/sbin/nologin croniche
@@ -57,21 +57,35 @@ curl -s --retry 5 --retry-connrefused -o /dev/null -w '%{http_code}\n' http://12
 
 Both units print `active` and curl prints `200`.
 
-**5. nginx and TLS.** Set `HOST` to your host name. certbot gets the certificate first, because the site refuses to load without it.
+**5. nginx and TLS.** Set `HOST` to your host name. certbot gets the certificate first, because the site refuses to load without it. On a fresh host certbot asks for an email address and agreement to the terms of service; to skip the prompts add `-m <email> --agree-tos`.
 
 ```sh
 HOST=cron.example.com
 apt-get update
-apt-get install -y nginx certbot python3-certbot-nginx
+apt-get install -y --no-upgrade nginx certbot python3-certbot-nginx
 systemctl enable --now nginx
 certbot certonly --nginx -d "$HOST" --deploy-hook "systemctl reload nginx"
-sed "s/cron.example.com/$HOST/g" deploy/nginx-croniche.conf > /etc/nginx/sites-available/croniche
-ln -s /etc/nginx/sites-available/croniche /etc/nginx/sites-enabled/croniche
-nginx -t
-systemctl reload nginx
+sed "s/cron.example.com/$HOST/g" deploy/nginx-croniche.conf > /etc/nginx/sites-available/croniche.conf
+ln -sf /etc/nginx/sites-available/croniche.conf /etc/nginx/sites-enabled/croniche.conf
 ```
 
-Open `https://cron.example.com` and log in. If port 443 on this host is already split by SNI in an nginx `stream` block, use the `proxy_protocol` variant described at the top of `deploy/nginx-croniche.conf`.
+Only if port 443 on this host is already split by SNI in an nginx `stream` block that forwards with `proxy_protocol` to `127.0.0.1:4443`, run this now, before `nginx -t`. It moves the site to that port and restores the real client address. The stream SNI map must send this host name to `127.0.0.1:4443`. Without this edit the site tries to bind 443, `nginx -t` still passes (it ignores "address in use"), and the reload fails and keeps the old configuration, so Croniche is silently not served.
+
+```sh sni-stream
+sed -i -e '/listen \[::\]:443 ssl;/d' \
+  -e 's/listen 443 ssl;/listen 127.0.0.1:4443 ssl proxy_protocol;\n    set_real_ip_from 127.0.0.1;\n    real_ip_header proxy_protocol;/' \
+  /etc/nginx/sites-available/croniche.conf
+```
+
+Make sure this site cannot become nginx's implicit default server: check `nginx -T | grep default_server`, and if port 80, or 443 (4443 on an SNI host), has no `default_server`, add one to another server block before enabling this site. Then:
+
+```sh
+nginx -t
+systemctl reload nginx
+tail -n 5 /var/log/nginx/error.log
+```
+
+The log must show no `bind() ... failed`; `curl -sI https://$HOST` should print Croniche's response headers (a redirect to `/login`), not a connection error. Open `https://cron.example.com` and log in.
 
 ## Upgrade
 
@@ -87,7 +101,7 @@ Jobs that are running at that moment are recorded as `interrupted`. Jobs, variab
 
 ## Backup and restore
 
-Everything lives in `/var/lib/croniche`: the database, run logs, and `secret.key`, which decrypts the secret variables and the Telegram token. A backup without the key cannot decrypt them, and a backup with it must be kept as private as the server. Stop `serve` so the copy is consistent:
+Everything lives in `/var/lib/croniche`: the database, run logs, and `secret.key`, which decrypts the secret variables and the Telegram token. A backup without the key cannot decrypt them, and a backup with it must be kept as private as the server. Stop `serve` so the copy is consistent. This interrupts any running jobs, so pick a quiet moment:
 
 ```sh
 systemctl stop croniche.service
@@ -104,7 +118,7 @@ tar -C /var/lib -xzpf /root/croniche-backup.tar.gz
 systemctl start croniche.service
 ```
 
-On a new server, run the Install steps except `admin` first, then restore without the `mv`.
+On a new server, run the Install steps except `admin` first, then restore as above. Always move the old directory aside: unpacking over a directory where `serve` already ran leaves stale files, and an old `-wal` file could be replayed.
 
 A restore brings back everything as it was at backup time, including the old password and the sessions that were open then.
 
