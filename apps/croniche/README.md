@@ -77,7 +77,7 @@ sed -i -e '/listen \[::\]:443 ssl;/d' \
   /etc/nginx/sites-available/croniche.conf
 ```
 
-Make sure this site cannot become nginx's implicit default server: check `nginx -T | grep default_server`, and if port 80, or 443 (4443 on an SNI host), has no `default_server`, add one to another server block before enabling this site. Then:
+Make sure this site cannot become nginx's implicit default server: check `nginx -T | grep default_server`, and if port 80, or 443 (4443 on an SNI host), has no `default_server`, add one to another server block before the reload. Then:
 
 ```sh
 nginx -t
@@ -97,11 +97,11 @@ systemctl restart croniche-runner.service croniche.service
 croniche version
 ```
 
-Jobs that are running at that moment are recorded as `interrupted`. Retries still waiting for their delay are dropped; the next scheduled run of the job starts as usual. Jobs, variables, sessions and `/var/lib/croniche/secret.key` are kept. If a release changes the files in `deploy/`, install the units again and run `systemctl daemon-reload` before the restart.
+Jobs that are running at that moment are recorded as `interrupted`. Retries still waiting for their delay are dropped, as on any restart of `croniche.service`; the next scheduled run of the job starts as usual. Jobs, variables, sessions and `/var/lib/croniche/secret.key` are kept. If a release changes the files in `deploy/`, install the units again and run `systemctl daemon-reload` before the restart.
 
 ## Backup and restore
 
-Everything lives in `/var/lib/croniche`: the database, run logs, and `secret.key`, which decrypts the secret variables and the Telegram token. A backup without the key cannot decrypt them, and a backup with it must be kept as private as the server. Stop `serve` so the copy is consistent. This interrupts any running jobs, so pick a quiet moment:
+Everything lives in `/var/lib/croniche`: the database, run logs, and `secret.key`, which decrypts the secret variables and the Telegram token. A backup without the key cannot decrypt them, and a backup with it must be kept as private as the server. Stop `serve` so the copy is consistent. This interrupts any running jobs and drops retries still waiting for their delay, so pick a quiet moment:
 
 ```sh
 systemctl stop croniche.service
@@ -124,7 +124,42 @@ A restore brings back everything as it was at backup time, including the old pas
 
 ## MCP
 
-Create a token on the **Tokens** page and choose its scope (`read`, `operate` or `write`). Point an MCP client that speaks streamable HTTP at `https://cron.example.com/mcp` with the header `Authorization: Bearer <token>`. Job changes proposed with a `write` token wait on the **Changes** page until you approve them. nginx needs no extra configuration for `/mcp`: responses are plain JSON, not streams.
+Create a token on the **Tokens** page and choose its scope (`read`, `operate` or `write`). Point an MCP client that speaks streamable HTTP at `https://cron.example.com/mcp` with the header `Authorization: Bearer <token>`. Job changes proposed with a `write` token wait on the **Approvals** page until you approve them. nginx needs no extra configuration for `/mcp`: responses are plain JSON, not streams.
+
+Each proposed change also sends a Telegram message, when Telegram is configured, naming the token, the action, the job and the change number. It never includes the command, environment or variables.
+
+Searching jobs, on the jobs page or with `list_jobs`, ignores case for ASCII letters only: `É` does not match `é`.
+
+## Expose only MCP
+
+To keep the web UI and its login off the internet while agents still reach `/mcp`, let only your VPN or office range through `location /`, and give `/mcp` its own open block. In `/etc/nginx/sites-available/croniche.conf`, replace the `location /` block with these two, and replace `203.0.113.0/24` with your range (add one `allow` line per range):
+
+```nginx
+    location = /mcp {
+        proxy_pass http://127.0.0.1:890;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $remote_addr;
+    }
+
+    location / {
+        allow 203.0.113.0/24;
+        deny all;
+        proxy_pass http://127.0.0.1:890;
+        proxy_set_header Host $host;
+        # Overwrite, never append: Croniche counts failed logins per address
+        # and trusts the last X-Forwarded-For value from loopback.
+        proxy_set_header X-Forwarded-For $remote_addr;
+    }
+```
+
+Then check and reload:
+
+```sh
+nginx -t
+systemctl reload nginx
+```
+
+From outside the range, `curl -s -o /dev/null -w '%{http_code}\n' https://$HOST/login` prints `403`, and `curl -s -o /dev/null -w '%{http_code}\n' -X POST https://$HOST/mcp` prints `401` (no token). Keep `proxy_set_header X-Forwarded-For $remote_addr;` in both blocks: Croniche counts wrong MCP tokens per client address with the same limit as failed logins, so a client that sends five wrong tokens is refused for 15 minutes before any token is looked up. On an SNI host (step 5) `$remote_addr` is already the real client address.
 
 ## Security notes
 
@@ -133,7 +168,7 @@ Create a token on the **Tokens** page and choose its scope (`read`, `operate` or
 - Anyone who logs in to the web UI can run commands as the job user. Use a long password.
 - Any local process, jobs included, can connect to `127.0.0.1:890` directly and send its own `X-Forwarded-For`, which bypasses the per-IP login limit. This is an accepted limit: the 12-character password minimum makes brute force impractical.
 - If the disk fills up, `serve` may fail to start. Free space (old run logs in `/var/lib/croniche/logs`, `journalctl --vacuum-size=200M`), then run `systemctl start croniche.service`.
-- Failed logins are limited per client address, which nginx passes in `X-Forwarded-For`. Behind a proxy such as Cloudflare, nginx sees the proxy's address, so every visitor shares one counter and five failures lock everyone out for 15 minutes. Configure nginx's `real_ip` module with the proxy's address ranges before putting Croniche behind one.
+- Failed logins and wrong MCP tokens share one limit per client address, which nginx passes in `X-Forwarded-For`: 5 failures in 15 minutes per IPv4 address or IPv6 /64, and 20 per IPv6 /48. Behind a proxy such as Cloudflare, nginx sees the proxy's address, so every visitor shares one counter and five failures lock everyone out for 15 minutes. Configure nginx's `real_ip` module with the proxy's address ranges before putting Croniche behind one.
 
 ## Troubleshooting
 
