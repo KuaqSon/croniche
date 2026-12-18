@@ -32,12 +32,17 @@ const (
 
 var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
+// JobInput's JSON form is what a pending change stores as its payload.
 type JobInput struct {
-	Name, Schedule, Timezone, Command, Workdir string
-	Env                                        map[string]string
-	TimeoutSec                                 int
-	Enabled                                    bool
-	VariableIDs                                []int64
+	Name        string            `json:"name"`
+	Schedule    string            `json:"schedule"`
+	Timezone    string            `json:"timezone"`
+	Command     string            `json:"command"`
+	Workdir     string            `json:"workdir"`
+	Env         map[string]string `json:"env"`
+	TimeoutSec  int               `json:"timeout_sec"`
+	Enabled     bool              `json:"enabled"`
+	VariableIDs []int64           `json:"variable_ids"`
 }
 
 type Job struct {
@@ -244,42 +249,49 @@ func (s *Service) CreateJob(ctx context.Context, a Actor, in JobInput) (Job, err
 	s.jobMu.Lock()
 	defer s.jobMu.Unlock()
 	var out Job
-	err := s.inTx(ctx, func(tx *sql.Tx) error {
-		if taken, err := jobNameTaken(tx, in.Name, 0); err != nil {
-			return err
-		} else if taken {
-			return invalid("name", "already exists")
-		}
-		if err := checkVariables(tx, in); err != nil {
-			return err
-		}
-		env, err := json.Marshal(in.Env)
-		if err != nil {
-			return err
-		}
-		now := ms(s.now())
-		res, err := tx.Exec(`INSERT INTO jobs(name,schedule,timezone,command,workdir,env,timeout_sec,enabled,last_scheduled_at,created_at,updated_at)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?)`, in.Name, in.Schedule, in.Timezone, in.Command, in.Workdir, string(env),
-			in.TimeoutSec, in.Enabled, now, now, now)
-		if err != nil {
-			return err
-		}
-		id, err := res.LastInsertId()
-		if err != nil {
-			return err
-		}
-		if err := setJobVariables(tx, id, in.VariableIDs); err != nil {
-			return err
-		}
-		if out, err = loadJob(tx, id); err != nil {
-			return err
-		}
-		return s.audit(tx, a, "job.create", jobTarget(id), nil, jobAudit(out))
+	err := s.inTx(ctx, func(tx *sql.Tx) (err error) {
+		out, err = s.createJobTx(tx, a, in)
+		return err
 	})
 	if err != nil {
 		return Job{}, err
 	}
 	return out, s.notify(out)
+}
+
+// createJobTx inserts a normalized job; the caller holds jobMu and notifies after commit.
+func (s *Service) createJobTx(tx *sql.Tx, a Actor, in JobInput) (Job, error) {
+	if taken, err := jobNameTaken(tx, in.Name, 0); err != nil {
+		return Job{}, err
+	} else if taken {
+		return Job{}, invalid("name", "already exists")
+	}
+	if err := checkVariables(tx, in); err != nil {
+		return Job{}, err
+	}
+	env, err := json.Marshal(in.Env)
+	if err != nil {
+		return Job{}, err
+	}
+	now := ms(s.now())
+	res, err := tx.Exec(`INSERT INTO jobs(name,schedule,timezone,command,workdir,env,timeout_sec,enabled,last_scheduled_at,created_at,updated_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?)`, in.Name, in.Schedule, in.Timezone, in.Command, in.Workdir, string(env),
+		in.TimeoutSec, in.Enabled, now, now, now)
+	if err != nil {
+		return Job{}, err
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return Job{}, err
+	}
+	if err := setJobVariables(tx, id, in.VariableIDs); err != nil {
+		return Job{}, err
+	}
+	out, err := loadJob(tx, id)
+	if err != nil {
+		return Job{}, err
+	}
+	return out, s.audit(tx, a, "job.create", jobTarget(id), nil, jobAudit(out))
 }
 
 func (s *Service) UpdateJob(ctx context.Context, a Actor, id int64, in JobInput) (Job, error) {
@@ -294,34 +306,8 @@ func (s *Service) UpdateJob(ctx context.Context, a Actor, id int64, in JobInput)
 		if err != nil {
 			return err
 		}
-		if taken, err := jobNameTaken(tx, in.Name, id); err != nil {
-			return err
-		} else if taken {
-			return invalid("name", "already exists")
-		}
-		if err := checkVariables(tx, in); err != nil {
-			return err
-		}
-		env, err := json.Marshal(in.Env)
-		if err != nil {
-			return err
-		}
-		last := ms(old.LastScheduledAt)
-		if in.Schedule != old.Schedule || in.Timezone != old.Timezone || (in.Enabled && !old.Enabled) {
-			last = ms(s.now())
-		}
-		if _, err := tx.Exec(`UPDATE jobs SET name=?,schedule=?,timezone=?,command=?,workdir=?,env=?,timeout_sec=?,enabled=?,last_scheduled_at=?,updated_at=? WHERE id=?`,
-			in.Name, in.Schedule, in.Timezone, in.Command, in.Workdir, string(env), in.TimeoutSec, in.Enabled, last,
-			s.nextUpdatedAt(old.UpdatedAt), id); err != nil {
-			return err
-		}
-		if err := setJobVariables(tx, id, in.VariableIDs); err != nil {
-			return err
-		}
-		if out, err = loadJob(tx, id); err != nil {
-			return err
-		}
-		return s.audit(tx, a, "job.update", jobTarget(id), jobAudit(old), jobAudit(out))
+		out, err = s.updateJobTx(tx, a, old, in)
+		return err
 	})
 	if err != nil {
 		return Job{}, err
@@ -329,38 +315,90 @@ func (s *Service) UpdateJob(ctx context.Context, a Actor, id int64, in JobInput)
 	return out, s.notify(out)
 }
 
+// updateJobTx replaces old with a normalized in; the caller holds jobMu and notifies after commit.
+func (s *Service) updateJobTx(tx *sql.Tx, a Actor, old Job, in JobInput) (Job, error) {
+	id := old.ID
+	if taken, err := jobNameTaken(tx, in.Name, id); err != nil {
+		return Job{}, err
+	} else if taken {
+		return Job{}, invalid("name", "already exists")
+	}
+	if err := checkVariables(tx, in); err != nil {
+		return Job{}, err
+	}
+	env, err := json.Marshal(in.Env)
+	if err != nil {
+		return Job{}, err
+	}
+	last := ms(old.LastScheduledAt)
+	if in.Schedule != old.Schedule || in.Timezone != old.Timezone || (in.Enabled && !old.Enabled) {
+		last = ms(s.now())
+	}
+	if _, err := tx.Exec(`UPDATE jobs SET name=?,schedule=?,timezone=?,command=?,workdir=?,env=?,timeout_sec=?,enabled=?,last_scheduled_at=?,updated_at=? WHERE id=?`,
+		in.Name, in.Schedule, in.Timezone, in.Command, in.Workdir, string(env), in.TimeoutSec, in.Enabled, last,
+		s.nextUpdatedAt(old.UpdatedAt), id); err != nil {
+		return Job{}, err
+	}
+	if err := setJobVariables(tx, id, in.VariableIDs); err != nil {
+		return Job{}, err
+	}
+	out, err := loadJob(tx, id)
+	if err != nil {
+		return Job{}, err
+	}
+	return out, s.audit(tx, a, "job.update", jobTarget(id), jobAudit(old), jobAudit(out))
+}
+
 // DeleteJob refuses a job that is running; while it deletes, no run of the job can start.
 func (s *Service) DeleteJob(ctx context.Context, a Actor, id int64) error {
 	s.jobMu.Lock()
 	defer s.jobMu.Unlock()
-	s.runMu.Lock()
-	if _, ok := s.busy[id]; ok {
-		s.runMu.Unlock()
-		return ErrJobRunning
+	if err := s.reserveDelete(id); err != nil {
+		return err
 	}
-	s.busy[id] = busyEntry{deleting: true}
-	s.runMu.Unlock()
 	defer s.release(id)
 	err := s.inTx(ctx, func(tx *sql.Tx) error {
 		old, err := loadJob(tx, id)
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`DELETE FROM jobs WHERE id=?`, id); err != nil {
-			return err
-		}
-		return s.audit(tx, a, "job.delete", jobTarget(id), jobAudit(old), nil)
+		return s.deleteJobTx(tx, a, old)
 	})
 	if err != nil {
 		return err
 	}
+	s.deleted(id)
+	return nil
+}
+
+// reserveDelete keeps runs of the job from starting until release; the caller
+// holds jobMu, so the lock order is jobMu then runMu.
+func (s *Service) reserveDelete(id int64) error {
+	s.runMu.Lock()
+	defer s.runMu.Unlock()
+	if _, ok := s.busy[id]; ok {
+		return ErrJobRunning
+	}
+	s.busy[id] = busyEntry{deleting: true}
+	return nil
+}
+
+// deleteJobTx deletes old; the caller holds jobMu and the reservation, and calls deleted after commit.
+func (s *Service) deleteJobTx(tx *sql.Tx, a Actor, old Job) error {
+	if _, err := tx.Exec(`DELETE FROM jobs WHERE id=?`, old.ID); err != nil {
+		return err
+	}
+	return s.audit(tx, a, "job.delete", jobTarget(old.ID), jobAudit(old), nil)
+}
+
+// deleted cleans up after a committed delete; the caller holds jobMu.
+func (s *Service) deleted(id int64) {
 	if err := os.RemoveAll(filepath.Join(s.dir, "logs", strconv.FormatInt(id, 10))); err != nil {
 		slog.Error("remove job logs", "job", id, "err", err)
 	}
 	if s.sched != nil {
 		s.sched.Remove(id)
 	}
-	return nil
 }
 
 // SetEnabled changes all jobs in one transaction; jobs already in the requested state are left alone.

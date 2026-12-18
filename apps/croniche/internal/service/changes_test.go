@@ -1,0 +1,357 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"io"
+	"reflect"
+	"sync"
+	"testing"
+
+	"github.com/KuaqSon/croniche/apps/croniche/internal/runner"
+)
+
+func agentActor(t *testing.T, s *Service) Actor {
+	t.Helper()
+	tok, _, err := s.CreateToken(ctx, actor, "agent", "write")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return Actor{Type: "token", ID: tok.ID}
+}
+
+func changeRows(t *testing.T, s *Service) int {
+	t.Helper()
+	var n int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM pending_changes`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+func TestProposeDoesNotTouchJob(t *testing.T) {
+	s := newTestService(t)
+	agent := agentActor(t, s)
+	j := mustJob(t, s, "j")
+	in := j.JobInput
+	in.Command = "echo changed"
+	c, err := s.ProposeUpdate(ctx, agent, j.ID, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Status != "pending" || c.Action != "update" || c.TokenID != agent.ID || c.JobID == nil || *c.JobID != j.ID ||
+		c.BaseUpdatedAt == nil || !c.BaseUpdatedAt.Equal(j.UpdatedAt) || c.Proposed.Command != "echo changed" || c.ReviewedAt != nil {
+		t.Fatalf("change = %+v", c)
+	}
+	got, _ := s.GetJob(ctx, j.ID)
+	if got.Command != "echo hi" || !got.UpdatedAt.Equal(j.UpdatedAt) {
+		t.Fatalf("job changed: %+v", got)
+	}
+	g, err := s.GetChange(ctx, c.ID)
+	if err != nil || !reflect.DeepEqual(g, c) {
+		t.Fatalf("GetChange = %+v, %v; want %+v", g, err, c)
+	}
+	var at string
+	var aid int64
+	if err := s.db.QueryRow(`SELECT actor_type, actor_id FROM audit_log WHERE action='change.propose' AND target=?`,
+		"change:1").Scan(&at, &aid); err != nil || at != "token" || aid != agent.ID {
+		t.Fatalf("audit actor = %s %d, %v", at, aid, err)
+	}
+	if n, _ := s.CountPendingChanges(ctx); n != 1 {
+		t.Fatalf("pending = %d", n)
+	}
+	if _, err := s.ProposeDelete(ctx, actor, j.ID); err == nil {
+		t.Fatal("a user must not propose")
+	}
+}
+
+func TestProposeValidates(t *testing.T) {
+	s := newTestService(t)
+	agent := agentActor(t, s)
+	j := mustJob(t, s, "j")
+	mustJob(t, s, "taken")
+	bad := func(mod func(*JobInput)) JobInput { in := goodJob("new"); mod(&in); return in }
+	cases := []struct {
+		name, field string
+		propose     func() error
+	}{
+		{"schedule", "schedule", func() error {
+			_, err := s.ProposeCreate(ctx, agent, bad(func(i *JobInput) { i.Schedule = "nope" }))
+			return err
+		}},
+		{"variable", "variable_ids", func() error {
+			_, err := s.ProposeCreate(ctx, agent, bad(func(i *JobInput) { i.VariableIDs = []int64{99} }))
+			return err
+		}},
+		{"name create", "name", func() error {
+			_, err := s.ProposeCreate(ctx, agent, goodJob("taken"))
+			return err
+		}},
+		{"name update", "name", func() error {
+			_, err := s.ProposeUpdate(ctx, agent, j.ID, goodJob("taken"))
+			return err
+		}},
+	}
+	for _, c := range cases {
+		var ve *ValidationError
+		if err := c.propose(); !errors.As(err, &ve) || ve.Field != c.field {
+			t.Errorf("%s: got %v", c.name, err)
+		}
+	}
+	if _, err := s.ProposeUpdate(ctx, agent, 999, goodJob("x")); !errors.Is(err, ErrNotFound) {
+		t.Errorf("missing job: %v", err)
+	}
+	if _, err := s.ProposeDelete(ctx, agent, 999); !errors.Is(err, ErrNotFound) {
+		t.Errorf("missing job delete: %v", err)
+	}
+	if n := changeRows(t, s); n != 0 {
+		t.Fatalf("rows = %d", n)
+	}
+}
+
+func TestApproveCreateUpdateDelete(t *testing.T) {
+	s := newTestService(t)
+	fs := &fakeSched{}
+	s.SetScheduler(fs)
+	agent := agentActor(t, s)
+
+	c, err := s.ProposeCreate(ctx, agent, goodJob("made"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err = s.ApproveChange(ctx, actor, c.ID)
+	if err != nil || c.Status != "approved" || c.ReviewedAt == nil || c.JobID == nil {
+		t.Fatalf("approve create: %+v, %v", c, err)
+	}
+	j, err := s.GetJob(ctx, *c.JobID)
+	if err != nil || j.Name != "made" {
+		t.Fatalf("job = %+v, %v", j, err)
+	}
+
+	in := j.JobInput
+	in.Schedule = "0 * * * *"
+	c, _ = s.ProposeUpdate(ctx, agent, j.ID, in)
+	if c, err = s.ApproveChange(ctx, actor, c.ID); err != nil || c.Status != "approved" {
+		t.Fatalf("approve update: %+v, %v", c, err)
+	}
+	if j, _ = s.GetJob(ctx, j.ID); j.Schedule != "0 * * * *" {
+		t.Fatalf("schedule = %q", j.Schedule)
+	}
+
+	c, _ = s.ProposeDelete(ctx, agent, j.ID)
+	if c, err = s.ApproveChange(ctx, actor, c.ID); err != nil || c.Status != "approved" {
+		t.Fatalf("approve delete: %+v, %v", c, err)
+	}
+	if _, err := s.GetJob(ctx, j.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("job still there: %v", err)
+	}
+
+	want := []string{"sync:1:*/5 * * * *", "sync:1:0 * * * *", "remove:1"}
+	if !reflect.DeepEqual(fs.calls, want) {
+		t.Fatalf("sched = %v", fs.calls)
+	}
+	for _, act := range []string{"job.create", "job.update", "job.delete"} {
+		var typ string
+		if err := s.db.QueryRow(`SELECT actor_type FROM audit_log WHERE action=?`, act).Scan(&typ); err != nil || typ != "user" {
+			t.Errorf("%s actor = %q, %v", act, typ, err)
+		}
+	}
+	if auditCount(t, s, "change.approve") != 3 || auditCount(t, s, "change.propose") != 3 {
+		t.Fatal("change audit missing")
+	}
+	if n, _ := s.CountPendingChanges(ctx); n != 0 {
+		t.Fatalf("pending = %d", n)
+	}
+}
+
+func TestApproveStale(t *testing.T) {
+	s := newTestService(t)
+	agent := agentActor(t, s)
+	j := mustJob(t, s, "j")
+
+	// edited after the proposal
+	in := j.JobInput
+	in.Command = "echo agent"
+	c, _ := s.ProposeUpdate(ctx, agent, j.ID, in)
+	edit := j.JobInput
+	edit.Command = "echo human"
+	if _, err := s.UpdateJob(ctx, actor, j.ID, edit); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.ApproveChange(ctx, actor, c.ID)
+	if !errors.Is(err, ErrChangeStale) || got.Status != "stale" || got.Reason == "" || got.ReviewedAt == nil {
+		t.Fatalf("approve = %+v, %v", got, err)
+	}
+	if j2, _ := s.GetJob(ctx, j.ID); j2.Command != "echo human" {
+		t.Fatalf("command = %q", j2.Command)
+	}
+	if g, _ := s.GetChange(ctx, c.ID); g.Status != "stale" {
+		t.Fatalf("stored status = %q", g.Status)
+	}
+
+	// deleted after the proposal
+	c, _ = s.ProposeDelete(ctx, agent, j.ID)
+	c2, _ := s.ProposeUpdate(ctx, agent, j.ID, edit)
+	if err := s.DeleteJob(ctx, actor, j.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []int64{c.ID, c2.ID} {
+		if got, err := s.ApproveChange(ctx, actor, id); !errors.Is(err, ErrChangeStale) || got.Status != "stale" {
+			t.Fatalf("approve on deleted job = %+v, %v", got, err)
+		}
+	}
+
+	// name taken since the proposal
+	c, _ = s.ProposeCreate(ctx, agent, goodJob("dup"))
+	mustJob(t, s, "dup")
+	got, err = s.ApproveChange(ctx, actor, c.ID)
+	if !errors.Is(err, ErrChangeStale) || got.Reason != "a job with this name already exists" {
+		t.Fatalf("approve dup = %+v, %v", got, err)
+	}
+
+	// variable deleted since the proposal
+	v, err := s.CreateVariable(ctx, actor, VariableInput{Name: "V", Kind: "plain", Value: str("1")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	in = goodJob("withvar")
+	in.VariableIDs = []int64{v.ID}
+	c, err = s.ProposeCreate(ctx, agent, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteVariable(ctx, actor, v.ID); err != nil {
+		t.Fatal(err)
+	}
+	got, err = s.ApproveChange(ctx, actor, c.ID)
+	if !errors.Is(err, ErrChangeStale) || got.Reason != "variable 1 no longer exists" {
+		t.Fatalf("approve missing var = %+v, %v", got, err)
+	}
+	if auditCount(t, s, "change.approve") != 0 {
+		t.Fatal("stale changes must not be audited as approved")
+	}
+}
+
+func TestApproveTwoChangesSameJob(t *testing.T) {
+	s := newTestService(t)
+	agent := agentActor(t, s)
+	j := mustJob(t, s, "j")
+	a, b := j.JobInput, j.JobInput
+	a.Command, b.Command = "echo a", "echo b"
+	ca, _ := s.ProposeUpdate(ctx, agent, j.ID, a)
+	cb, _ := s.ProposeUpdate(ctx, agent, j.ID, b)
+	if _, err := s.ApproveChange(ctx, actor, ca.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.ApproveChange(ctx, actor, cb.ID); !errors.Is(err, ErrChangeStale) || got.Status != "stale" {
+		t.Fatalf("second = %+v, %v", got, err)
+	}
+	if j2, _ := s.GetJob(ctx, j.ID); j2.Command != "echo a" {
+		t.Fatalf("command = %q", j2.Command)
+	}
+}
+
+func TestApproveDeleteRunningJob(t *testing.T) {
+	s := newTestService(t)
+	agent := agentActor(t, s)
+	j := mustJob(t, s, "j")
+	started, release := make(chan struct{}), make(chan struct{})
+	withRunner(s, func(context.Context, runner.Request, io.Writer) (runner.Result, error) {
+		close(started)
+		<-release
+		return runner.Result{}, nil
+	})
+	c, err := s.ProposeDelete(ctx, agent, j.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.RunNow(ctx, actor, j.ID); err != nil {
+		t.Fatal(err)
+	}
+	<-started
+	if _, err := s.ApproveChange(ctx, actor, c.ID); !errors.Is(err, ErrJobRunning) {
+		t.Fatalf("err = %v", err)
+	}
+	close(release)
+	settle(s)
+	if g, _ := s.GetChange(ctx, c.ID); g.Status != "pending" || g.ReviewedAt != nil {
+		t.Fatalf("change = %+v", g)
+	}
+	if _, err := s.GetJob(ctx, j.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ApproveChange(ctx, actor, c.ID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestApproveClosed(t *testing.T) {
+	s := newTestService(t)
+	agent := agentActor(t, s)
+	j := mustJob(t, s, "j")
+	approved, _ := s.ProposeCreate(ctx, agent, goodJob("a"))
+	if _, err := s.ApproveChange(ctx, actor, approved.ID); err != nil {
+		t.Fatal(err)
+	}
+	rejected, _ := s.ProposeDelete(ctx, agent, j.ID)
+	if err := s.RejectChange(ctx, actor, rejected.ID); err != nil {
+		t.Fatal(err)
+	}
+	if g, _ := s.GetChange(ctx, rejected.ID); g.Status != "rejected" || g.ReviewedAt == nil {
+		t.Fatalf("rejected = %+v", g)
+	}
+	stale, _ := s.ProposeCreate(ctx, agent, goodJob("b"))
+	mustJob(t, s, "b")
+	if _, err := s.ApproveChange(ctx, actor, stale.ID); !errors.Is(err, ErrChangeStale) {
+		t.Fatal(err)
+	}
+	for _, id := range []int64{approved.ID, rejected.ID, stale.ID} {
+		if _, err := s.ApproveChange(ctx, actor, id); !errors.Is(err, ErrChangeClosed) {
+			t.Errorf("approve %d: %v", id, err)
+		}
+		if err := s.RejectChange(ctx, actor, id); !errors.Is(err, ErrChangeClosed) {
+			t.Errorf("reject %d: %v", id, err)
+		}
+	}
+	if _, err := s.ApproveChange(ctx, actor, 999); !errors.Is(err, ErrNotFound) {
+		t.Errorf("missing: %v", err)
+	}
+	if auditCount(t, s, "change.reject") != 1 {
+		t.Fatal("reject not audited once")
+	}
+	if all, _ := s.ListChanges(ctx, "", 0, 0); len(all) != 3 || all[0].ID != stale.ID {
+		t.Fatalf("list = %+v", all)
+	}
+	if r, _ := s.ListChanges(ctx, "rejected", 10, 0); len(r) != 1 || r[0].ID != rejected.ID {
+		t.Fatalf("list rejected = %+v", r)
+	}
+}
+
+func TestApproveConcurrent(t *testing.T) {
+	s := newTestService(t)
+	fs := &fakeSched{}
+	s.SetScheduler(fs)
+	agent := agentActor(t, s)
+	c, _ := s.ProposeCreate(ctx, agent, goodJob("once"))
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	ok := 0
+	for range 10 {
+		wg.Go(func() {
+			_, err := s.ApproveChange(ctx, actor, c.ID)
+			if err != nil && !errors.Is(err, ErrChangeClosed) {
+				t.Error(err)
+			}
+			mu.Lock()
+			if err == nil {
+				ok++
+			}
+			mu.Unlock()
+		})
+	}
+	wg.Wait()
+	jobs, _ := s.ListJobs(ctx, 0, 0)
+	if ok != 1 || len(jobs) != 1 || len(fs.calls) != 1 || auditCount(t, s, "job.create") != 1 {
+		t.Fatalf("ok=%d jobs=%d sched=%v", ok, len(jobs), fs.calls)
+	}
+}
