@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -10,12 +11,15 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/KuaqSon/croniche/apps/croniche/internal/secret"
 	"github.com/KuaqSon/croniche/apps/croniche/internal/service"
@@ -450,6 +454,189 @@ func TestE2EWebJobFlow(t *testing.T) {
 	defer mu.Unlock()
 	if len(msgs) != 1 || strings.Contains(msgs[0], secretValue) || !strings.HasPrefix(msgs[0], "/bot"+token+"/sendMessage ") {
 		t.Errorf("telegram messages: %q", msgs)
+	}
+	srv.stop(syscall.SIGTERM, 15*time.Second)
+}
+
+// tokenRE finds the one-time token on the page shown after creating it.
+var tokenRE = regexp.MustCompile(`id="token" value="(cnch_[A-Za-z0-9_-]{43})"`)
+
+// createToken makes a token through the web form and reads it from the 200 page.
+func createToken(t *testing.T, addr, cookie, scope string) string {
+	t.Helper()
+	req, _ := http.NewRequest("POST", "http://"+addr+"/tokens", strings.NewReader(url.Values{"name": {scope + " agent"}, "scope": {scope}}.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Cookie", cookie)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	m := tokenRE.FindSubmatch(b)
+	if resp.StatusCode != http.StatusOK || m == nil {
+		t.Fatalf("create %s token: %d\n%s", scope, resp.StatusCode, b)
+	}
+	return string(m[1])
+}
+
+type bearer string
+
+func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+	r.Header.Set("Authorization", "Bearer "+string(b))
+	return http.DefaultTransport.RoundTrip(r)
+}
+
+// mcpCall runs a tool and decodes its structured result into out.
+func mcpCall(t *testing.T, cs *mcp.ClientSession, name string, args map[string]any, out any) {
+	t.Helper()
+	res, err := cs.CallTool(t.Context(), &mcp.CallToolParams{Name: name, Arguments: args})
+	if err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+	b, _ := json.Marshal(res.StructuredContent)
+	if res.IsError {
+		t.Fatalf("%s: tool error %v", name, res.Content)
+	}
+	if err := json.Unmarshal(b, out); err != nil {
+		t.Fatalf("%s: %v in %s", name, err, b)
+	}
+}
+
+// The agent flow of PRD 1.7 against the real binaries: tokens from the web form,
+// operate tools, then proposals that a user approves, including one that goes stale.
+func TestE2EMCPAgentFlow(t *testing.T) {
+	e := newE2E(t)
+	e.startRunner(t)
+	first := e.startServe(t)
+	first.addr(t)
+	first.stop(syscall.SIGTERM, 15*time.Second)
+	if out, err := e.admin(t, "correct horse 42"); err != nil {
+		t.Fatalf("admin: %v\n%s", err, out)
+	}
+	srv := e.startServe(t)
+	addr := srv.addr(t)
+
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := client.PostForm("http://"+addr+"/login", url.Values{"username": {"admin"}, "password": {"correct horse 42"}})
+	if err != nil || len(resp.Cookies()) != 1 {
+		t.Fatalf("login: %v %v", err, resp)
+	}
+	resp.Body.Close()
+	cookie := resp.Cookies()[0].Name + "=" + resp.Cookies()[0].Value
+	must := func(r *http.Response, want int, what string) {
+		t.Helper()
+		if r.StatusCode != want {
+			t.Fatalf("%s: %d, want %d\n%s", what, r.StatusCode, want, srv.out)
+		}
+	}
+	jobForm := func(command string) url.Values {
+		return url.Values{"name": {"agent-job"}, "schedule": {"0 0 1 1 *"}, "timezone": {"UTC"}, "command": {command},
+			"timeout_sec": {"30"}, "enabled": {"1"}}
+	}
+	must(post(t, addr, "/jobs", cookie, jobForm("echo from-web-v1")), 303, "create job")
+
+	connect := func(token string) *mcp.ClientSession {
+		c := mcp.NewClient(&mcp.Implementation{Name: "e2e", Version: "1"}, nil)
+		cs, err := c.Connect(t.Context(), &mcp.StreamableClientTransport{
+			Endpoint: "http://" + addr + "/mcp", HTTPClient: &http.Client{Transport: bearer(token)},
+			DisableStandaloneSSE: true, MaxRetries: -1,
+		}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { cs.Close() })
+		return cs
+	}
+	operate := connect(createToken(t, addr, cookie, "operate"))
+	agent := connect(createToken(t, addr, cookie, "write"))
+
+	var jobs struct {
+		Jobs []struct {
+			ID   int64  `json:"id"`
+			Name string `json:"name"`
+		} `json:"jobs"`
+	}
+	mcpCall(t, agent, "list_jobs", nil, &jobs)
+	if len(jobs.Jobs) != 1 || jobs.Jobs[0].Name != "agent-job" {
+		t.Fatalf("list_jobs: %+v", jobs)
+	}
+	id := jobs.Jobs[0].ID
+	jobArg := map[string]any{"id": id}
+
+	var en struct{ Enabled bool }
+	if mcpCall(t, operate, "disable_job", jobArg, &en); en.Enabled {
+		t.Error("disable_job left the job enabled")
+	}
+	if mcpCall(t, operate, "enable_job", jobArg, &en); !en.Enabled {
+		t.Error("enable_job left the job disabled")
+	}
+
+	var run struct {
+		RunID int64 `json:"run_id"`
+	}
+	mcpCall(t, operate, "run_job_now", jobArg, &run)
+	var runs struct {
+		Runs []struct {
+			ID     int64  `json:"id"`
+			Status string `json:"status"`
+		} `json:"runs"`
+	}
+	waitFor(t, 20*time.Second, "the run to finish", func() bool {
+		mcpCall(t, operate, "list_runs", map[string]any{"job_id": id}, &runs)
+		return len(runs.Runs) == 1 && runs.Runs[0].ID == run.RunID && runs.Runs[0].Status == "success"
+	}, srv)
+	var log struct{ Log string }
+	if mcpCall(t, operate, "get_run_log", map[string]any{"run_id": run.RunID}, &log); !strings.Contains(log.Log, "from-web-v1") {
+		t.Errorf("get_run_log: %q", log.Log)
+	}
+
+	// an operate token cannot propose changes
+	res, err := operate.CallTool(t.Context(), &mcp.CallToolParams{Name: "update_job", Arguments: map[string]any{"id": id, "command": "echo nope"}})
+	if err == nil && !res.IsError {
+		t.Error("update_job with an operate token succeeded")
+	}
+
+	var change struct {
+		ChangeID int64  `json:"change_id"`
+		Status   string `json:"status"`
+	}
+	var status struct{ Status string }
+	var job struct{ Command string }
+	mcpCall(t, agent, "update_job", map[string]any{"id": id, "command": "echo from-agent"}, &change)
+	if change.Status != "pending" {
+		t.Fatalf("update_job: %+v", change)
+	}
+	changePath := "/changes/" + strconv.FormatInt(change.ChangeID, 10)
+	if page := getBody(t, addr, changePath, cookie); !strings.Contains(page, "echo from-agent") {
+		t.Errorf("change page lacks the proposed command:\n%s", page)
+	}
+	if mcpCall(t, agent, "get_job", jobArg, &job); job.Command != "echo from-web-v1" {
+		t.Errorf("job changed before approval: %q", job.Command)
+	}
+	r := post(t, addr, changePath+"/approve", cookie, url.Values{})
+	must(r, 303, "approve")
+	if mcpCall(t, agent, "get_change", map[string]any{"id": change.ChangeID}, &status); status.Status != "approved" {
+		t.Errorf("get_change after approve: %q", status.Status)
+	}
+	if mcpCall(t, agent, "get_job", jobArg, &job); job.Command != "echo from-agent" {
+		t.Errorf("get_job after approve: %q", job.Command)
+	}
+
+	// a proposal goes stale when the job is edited on the web before approval
+	mcpCall(t, agent, "update_job", map[string]any{"id": id, "command": "echo stale-proposal"}, &change)
+	changePath = "/changes/" + strconv.FormatInt(change.ChangeID, 10)
+	must(post(t, addr, "/jobs/"+strconv.FormatInt(id, 10), cookie, jobForm("echo from-web-v2")), 303, "edit job")
+	r = post(t, addr, changePath+"/approve", cookie, url.Values{})
+	if must(r, 303, "approve stale"); r.Header.Get("Location") != changePath {
+		t.Errorf("stale approve redirects to %q, want %q", r.Header.Get("Location"), changePath)
+	}
+	if mcpCall(t, agent, "get_change", map[string]any{"id": change.ChangeID}, &status); status.Status != "stale" {
+		t.Errorf("get_change after stale approve: %q", status.Status)
+	}
+	if mcpCall(t, agent, "get_job", jobArg, &job); job.Command != "echo from-web-v2" {
+		t.Errorf("get_job after stale approve: %q", job.Command)
 	}
 	srv.stop(syscall.SIGTERM, 15*time.Second)
 }
