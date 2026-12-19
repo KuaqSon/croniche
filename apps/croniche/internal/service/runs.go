@@ -122,10 +122,13 @@ func (s *Service) release(id int64) {
 
 // Fire starts a scheduled run and returns at once. A job that is still running
 // gets a skipped row instead; a disabled or deleted job gets nothing. The new
-// instant replaces a retry still waiting from an earlier one.
+// instant replaces a retry still waiting from an earlier one, except while the
+// job is reserved for a delete, which settles that retry itself.
 func (s *Service) Fire(jobID int64, scheduledAt time.Time) {
 	s.runMu.Lock()
-	s.stopRetryLocked(jobID, true)
+	if !s.busy[jobID].deleting {
+		s.stopRetryLocked(jobID, true)
+	}
 	r := s.claimLocked(jobID, &scheduledAt)
 	s.runMu.Unlock()
 	s.start(jobID, r, "schedule", &scheduledAt, 1)

@@ -670,6 +670,7 @@ func TestRetryDueDuringDeleteReservation(t *testing.T) {
 		if err := s.reserveDelete(j.ID); err != nil {
 			t.Fatal(err)
 		}
+		s.Fire(j.ID, time.Now()) // rejected, and must leave the retry to the delete
 		fr.fn(0)()
 		if f.count() != 1 {
 			t.Fatalf("commit=%v: the retry ran during the reservation", commit)
