@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/KuaqSon/croniche/apps/croniche/internal/runner"
@@ -233,7 +234,7 @@ func normalizeHTTP(in *JobInput) error {
 		return invalid("url", "must start with http:// or https://")
 	case !utf8.ValidString(h.URL):
 		return invalid("url", notUTF8)
-	case strings.ContainsFunc(h.URL, func(r rune) bool { return r <= ' ' || r == 0x7f }):
+	case strings.ContainsFunc(h.URL, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }):
 		return invalid("url", "must not contain spaces or control characters")
 	case len(h.Body) > maxCommandBytes:
 		return invalid("body", "must be at most 100 KiB")
@@ -357,8 +358,12 @@ func httpColumn(h *runner.HTTPSpec) (string, error) {
 	if h == nil {
 		return "", nil
 	}
-	b, err := json.Marshal(h)
-	return string(b), err
+	// not json.Marshal: it escapes & < >, and search matches this text
+	var b strings.Builder
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	err := enc.Encode(h)
+	return strings.TrimSuffix(b.String(), "\n"), err
 }
 
 func loadJob(tx *sql.Tx, id int64) (Job, error) {

@@ -556,12 +556,19 @@ func TestProposeTelegramClipsNames(t *testing.T) {
 func TestOldPendingCreateWithoutKind(t *testing.T) {
 	s := newTestService(t)
 	agent := agentActor(t, s)
-	b, _ := json.Marshal(goodJob("old"))
+	b, err := json.Marshal(goodJob("old"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	var m map[string]any
-	json.Unmarshal(b, &m)
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
+	}
 	delete(m, "kind")
 	delete(m, "http")
-	b, _ = json.Marshal(m)
+	if b, err = json.Marshal(m); err != nil {
+		t.Fatal(err)
+	}
 	mustExec(t, s, `INSERT INTO pending_changes(action,payload,proposed_by_token,status,created_at) VALUES('create',?,?,'pending',0)`, string(b), agent.ID)
 	c, err := s.ApproveChange(ctx, actor, 1)
 	if err != nil || c.Status != "approved" {

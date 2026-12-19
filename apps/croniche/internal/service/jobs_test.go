@@ -428,6 +428,8 @@ func TestHTTPJobValidation(t *testing.T) {
 		{"no spec", func(i *JobInput) { i.HTTP = nil }, "url", false},
 		{"ftp url", func(i *JobInput) { i.HTTP.URL = "ftp://x" }, "url", false},
 		{"empty url", func(i *JobInput) { i.HTTP.URL = "" }, "url", false},
+		{"unicode space in url", func(i *JobInput) { i.HTTP.URL = "https://x.test/a\u00a0b" }, "url", false},
+		{"c1 control in url", func(i *JobInput) { i.HTTP.URL = "https://x.test/a\u0085b" }, "url", false},
 		{"lower-case method", func(i *JobInput) { i.HTTP.Method = "get" }, "", true},
 		{"empty method", func(i *JobInput) { i.HTTP.Method = "" }, "", true},
 		{"trace", func(i *JobInput) { i.HTTP.Method = "TRACE" }, "method", false},
@@ -496,8 +498,7 @@ func TestHTTPJobRoundTrip(t *testing.T) {
 		t.Fatalf("shell = %+v, %v", got, err)
 	}
 	var col string
-	s.db.QueryRow(`SELECT http FROM jobs WHERE id=?`, j.ID).Scan(&col)
-	if col != "" {
+	if err := s.db.QueryRow(`SELECT http FROM jobs WHERE id=?`, j.ID).Scan(&col); err != nil || col != "" {
 		t.Fatalf("http column = %q", col)
 	}
 }
@@ -508,8 +509,15 @@ func TestListJobsSearchURL(t *testing.T) {
 	if _, err := s.CreateJob(ctx, actor, httpJob("hook")); err != nil {
 		t.Fatal(err)
 	}
-	jobs, err := s.ListJobs(ctx, JobFilter{Query: "example.com/ho"}, 0, 0)
-	if err != nil || len(jobs) != 1 || jobs[0].Name != "hook" {
-		t.Fatalf("jobs = %+v, %v", jobs, err)
+	amp := httpJob("amp")
+	amp.HTTP.URL = "https://x.test/?a=1&b=<2>"
+	if _, err := s.CreateJob(ctx, actor, amp); err != nil {
+		t.Fatal(err)
+	}
+	for q, want := range map[string]string{"example.com/ho": "hook", "a=1&b=<2>": "amp"} {
+		jobs, err := s.ListJobs(ctx, JobFilter{Query: q}, 0, 0)
+		if err != nil || len(jobs) != 1 || jobs[0].Name != want {
+			t.Errorf("%q: jobs = %+v, %v", q, jobs, err)
+		}
 	}
 }

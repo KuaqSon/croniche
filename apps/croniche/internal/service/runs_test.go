@@ -1127,7 +1127,10 @@ func TestStopHoldsJobUntilExit(t *testing.T) {
 
 func TestRunHTTPJobRequest(t *testing.T) {
 	s := newTestService(t)
-	v, _ := s.CreateVariable(ctx, actor, VariableInput{Name: "TOK", Kind: "secret", Value: str("hunter2")})
+	v, err := s.CreateVariable(ctx, actor, VariableInput{Name: "TOK", Kind: "secret", Value: str("hunter2")})
+	if err != nil {
+		t.Fatal(err)
+	}
 	in := httpJob("h")
 	in.VariableIDs = []int64{v.ID}
 	j, err := s.CreateJob(ctx, actor, in)
@@ -1138,7 +1141,10 @@ func TestRunHTTPJobRequest(t *testing.T) {
 		out.Write([]byte("tok=hunter2\n"))
 		return runner.Result{}, nil
 	})
-	id, _ := s.RunNow(ctx, actor, j.ID)
+	id, err := s.RunNow(ctx, actor, j.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	settle(s)
 	req := f.calls[0]
 	if !reflect.DeepEqual(req.HTTP, j.HTTP) || req.Env["TOK"] != "hunter2" ||
