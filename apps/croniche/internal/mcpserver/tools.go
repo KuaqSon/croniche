@@ -10,6 +10,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/KuaqSon/croniche/apps/croniche/internal/runner"
 	"github.com/KuaqSon/croniche/apps/croniche/internal/schedule"
 	"github.com/KuaqSon/croniche/apps/croniche/internal/service"
 )
@@ -98,8 +99,10 @@ type jobOut struct {
 	Name            string            `json:"name"`
 	Schedule        string            `json:"schedule"`
 	Timezone        string            `json:"timezone"`
+	Kind            string            `json:"kind" jsonschema:"shell or http"`
 	Command         string            `json:"command"`
 	Workdir         string            `json:"workdir"`
+	HTTP            *httpOut          `json:"http,omitempty" jsonschema:"the request of an http job"`
 	Env             map[string]string `json:"env"`
 	TimeoutSec      int               `json:"timeout_sec"`
 	Enabled         bool              `json:"enabled"`
@@ -108,6 +111,14 @@ type jobOut struct {
 	RetryBackoffSec int               `json:"retry_backoff_sec" jsonschema:"seconds before the first retry; doubles for each further one, at most 6 hours"`
 	Tags            []string          `json:"tags"`
 	UpdatedAt       time.Time         `json:"updated_at"`
+}
+
+type httpOut struct {
+	Method       string            `json:"method"`
+	URL          string            `json:"url"`
+	Headers      map[string]string `json:"headers"`
+	Body         string            `json:"body"`
+	ExpectStatus int               `json:"expect_status"`
 }
 
 type listRunsIn struct {
@@ -180,8 +191,8 @@ func addTools(srv *mcp.Server, scope string, d *deps) {
 	add(srv, scope, "operate", "disable_job", "Disable a job so it no longer runs on schedule.", d.setEnabled(false))
 	add(srv, scope, "operate", "run_job_now", "Start a run of a job now, even when it is disabled.", d.runNow)
 	add(srv, scope, "operate", "stop_run", "Stop a running run: its process gets SIGTERM, then SIGKILL after 5 seconds, and the run ends interrupted, which is not retried. Until the process has exited the run shows as \"stopping\" and the job starts no new run; status is \"stopping\" when it has not ended within 5 seconds.", d.stopRun)
-	add(srv, scope, "write", "create_job", "Propose a new job. It is created only after a user approves it in the Croniche UI.", d.createJob)
-	add(srv, scope, "write", "update_job", "Propose changes to a job; fields left out keep their current value. Applied only after a user approves it.", d.updateJob)
+	add(srv, scope, "write", "create_job", "Propose a new job, a shell command or an http request (kind http). It is created only after a user approves it in the Croniche UI. In http jobs ${NAME} in the url, headers and body is replaced by the job's variables and env; keep tokens in a secret variable, not literally in a header.", d.createJob)
+	add(srv, scope, "write", "update_job", "Propose changes to a job; fields left out keep their current value (http replaces the whole request). Applied only after a user approves it. In http jobs ${NAME} is replaced by the job's variables and env; keep tokens in a secret variable, not literally in a header.", d.updateJob)
 	add(srv, scope, "write", "delete_job", "Propose deleting a job. Applied only after a user approves it.", d.deleteJob)
 	add(srv, scope, "write", "get_change", "Show the status of a change you proposed: pending, approved, rejected or stale.", d.getChange)
 }
@@ -235,9 +246,15 @@ func (d *deps) getJob(ctx context.Context, _ service.Actor, in idIn) (jobOut, er
 	if err != nil {
 		return jobOut{}, err
 	}
-	out := jobOut{ID: j.ID, Name: j.Name, Schedule: j.Schedule, Timezone: j.Timezone, Command: j.Command, Workdir: j.Workdir,
+	out := jobOut{ID: j.ID, Name: j.Name, Schedule: j.Schedule, Timezone: j.Timezone, Kind: j.Kind, Command: j.Command, Workdir: j.Workdir,
 		Env: j.Env, TimeoutSec: j.TimeoutSec, Enabled: j.Enabled, Variables: []string{},
 		RetryMax: j.RetryMax, RetryBackoffSec: j.RetryBackoffSec, Tags: j.Tags, UpdatedAt: j.UpdatedAt}
+	if out.Kind == "" {
+		out.Kind = service.KindShell
+	}
+	if h := j.HTTP; h != nil {
+		out.HTTP = &httpOut{Method: h.Method, URL: h.URL, Headers: h.Headers, Body: h.Body, ExpectStatus: h.ExpectStatus}
+	}
 	if out.Env == nil {
 		out.Env = map[string]string{}
 	}
@@ -321,8 +338,10 @@ type createJobIn struct {
 	Name            string            `json:"name"`
 	Schedule        string            `json:"schedule" jsonschema:"5-field cron expression"`
 	Timezone        string            `json:"timezone,omitempty" jsonschema:"IANA time zone; default UTC"`
-	Command         string            `json:"command"`
-	Workdir         string            `json:"workdir,omitempty" jsonschema:"absolute path"`
+	Kind            string            `json:"kind,omitempty" jsonschema:"shell (default) or http"`
+	Command         string            `json:"command,omitempty" jsonschema:"the shell command; required when kind is shell"`
+	HTTP            *httpIn           `json:"http,omitempty" jsonschema:"the request; required when kind is http"`
+	Workdir         string            `json:"workdir,omitempty" jsonschema:"absolute path; shell jobs only"`
 	Env             map[string]string `json:"env,omitempty"`
 	TimeoutSec      int               `json:"timeout_sec,omitempty" jsonschema:"default 3600"`
 	Enabled         *bool             `json:"enabled,omitempty" jsonschema:"default true"`
@@ -332,13 +351,31 @@ type createJobIn struct {
 	Tags            []string          `json:"tags,omitempty" jsonschema:"up to 10 labels of a-z, 0-9, dot, underscore and dash; upper case becomes lower case"`
 }
 
+// httpIn is the request of an http job.
+type httpIn struct {
+	Method       string            `json:"method,omitempty" jsonschema:"GET (default), POST, PUT, PATCH, DELETE or HEAD"`
+	URL          string            `json:"url" jsonschema:"http or https URL; ${NAME} is replaced by the job's variable or env NAME"`
+	Headers      map[string]string `json:"headers,omitempty" jsonschema:"request headers; values may use ${NAME}. Put tokens in a secret variable and write Bearer ${NAME}, not the token itself"`
+	Body         string            `json:"body,omitempty" jsonschema:"request body; may use ${NAME}"`
+	ExpectStatus int               `json:"expect_status,omitempty" jsonschema:"status code that counts as success; default any 2xx"`
+}
+
+func (h *httpIn) spec() *runner.HTTPSpec {
+	if h == nil {
+		return nil
+	}
+	return &runner.HTTPSpec{Method: h.Method, URL: h.URL, Headers: h.Headers, Body: h.Body, ExpectStatus: h.ExpectStatus}
+}
+
 // updateJobIn sends only what changes; nil means keep the current value.
 type updateJobIn struct {
 	ID              int64              `json:"id" jsonschema:"job id"`
 	Name            *string            `json:"name,omitempty"`
 	Schedule        *string            `json:"schedule,omitempty"`
 	Timezone        *string            `json:"timezone,omitempty"`
+	Kind            *string            `json:"kind,omitempty" jsonschema:"shell or http; switching to http needs http, to shell needs command"`
 	Command         *string            `json:"command,omitempty"`
+	HTTP            *httpIn            `json:"http,omitempty" jsonschema:"replaces the whole request of an http job"`
 	Workdir         *string            `json:"workdir,omitempty"`
 	Env             *map[string]string `json:"env,omitempty" jsonschema:"replaces all env values; {} clears"`
 	TimeoutSec      *int               `json:"timeout_sec,omitempty"`
@@ -397,7 +434,7 @@ func (d *deps) createJob(ctx context.Context, a service.Actor, in createJobIn) (
 	if err != nil {
 		return proposedOut{}, err
 	}
-	job := service.JobInput{Name: in.Name, Schedule: in.Schedule, Timezone: in.Timezone, Command: in.Command, Workdir: in.Workdir,
+	job := service.JobInput{Name: in.Name, Schedule: in.Schedule, Timezone: in.Timezone, Kind: in.Kind, Command: in.Command, Workdir: in.Workdir, HTTP: in.HTTP.spec(),
 		Env: in.Env, TimeoutSec: in.TimeoutSec, Enabled: in.Enabled == nil || *in.Enabled, VariableIDs: ids,
 		RetryMax: in.RetryMax, RetryBackoffSec: in.RetryBackoffSec, Tags: in.Tags}
 	if job.Timezone == "" {
@@ -426,7 +463,11 @@ func (d *deps) updateJob(ctx context.Context, a service.Actor, in updateJobIn) (
 	set(&job.Name, in.Name)
 	set(&job.Schedule, in.Schedule)
 	set(&job.Timezone, in.Timezone)
+	set(&job.Kind, in.Kind)
 	set(&job.Command, in.Command)
+	if in.HTTP != nil {
+		job.HTTP = in.HTTP.spec()
+	}
 	set(&job.Workdir, in.Workdir)
 	if in.Env != nil {
 		job.Env = *in.Env

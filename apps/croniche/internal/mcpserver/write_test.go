@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/KuaqSon/croniche/apps/croniche/internal/runner"
 	"github.com/KuaqSon/croniche/apps/croniche/internal/service"
 )
 
@@ -271,5 +272,85 @@ func TestMCPListJobsByTag(t *testing.T) {
 	}
 	if res := call(t, cs, "create_job", map[string]any{"name": "z", "schedule": "0 2 * * *", "command": "true", "tags": []string{"bad tag"}}, nil); !strings.HasPrefix(errText(res), "tags:") {
 		t.Fatalf("bad tag: %q", errText(res))
+	}
+}
+
+func TestMCPCreateHTTPJobPending(t *testing.T) {
+	e := newEnv(t, nil)
+	_, sec := e.token("write")
+	cs := e.connect(sec)
+	var out proposedOut
+	res := call(t, cs, "create_job", map[string]any{"name": "ping", "schedule": "0 2 * * *", "kind": "http",
+		"http": map[string]any{"url": "https://example.com/ping", "expect_status": 204}}, &out)
+	if res.IsError || out.Status != "pending" {
+		t.Fatalf("create_job = %+v %s", out, errText(res))
+	}
+	c, err := e.svc.GetChange(t.Context(), out.ChangeID)
+	if err != nil || c.Proposed.Kind != "http" || c.Proposed.HTTP == nil || c.Proposed.HTTP.URL != "https://example.com/ping" ||
+		c.Proposed.HTTP.Method != "GET" || c.Proposed.HTTP.ExpectStatus != 204 || c.Proposed.Command != "" {
+		t.Fatalf("proposed = %+v, %v", c.Proposed, err)
+	}
+	res = call(t, cs, "create_job", map[string]any{"name": "ping2", "schedule": "0 2 * * *", "kind": "http", "http": map[string]any{"method": "GET"}}, nil)
+	if !strings.Contains(errText(res), "url") {
+		t.Fatalf("missing url: %q", errText(res))
+	}
+}
+
+func TestMCPUpdateJobToHTTP(t *testing.T) {
+	e := newEnv(t, nil)
+	j := e.job("j", nil)
+	_, sec := e.token("write")
+	cs := e.connect(sec)
+	var out proposedOut
+	res := call(t, cs, "update_job", map[string]any{"id": j.ID, "kind": "http", "http": map[string]any{"method": "POST", "url": "https://example.com/x", "body": "{}"}}, &out)
+	if res.IsError {
+		t.Fatal(errText(res))
+	}
+	c, _ := e.svc.GetChange(t.Context(), out.ChangeID)
+	if c.Proposed.Kind != "http" || c.Proposed.HTTP == nil || c.Proposed.HTTP.Method != "POST" || c.Proposed.HTTP.Body != "{}" ||
+		c.Proposed.Command != "" || c.Proposed.Name != j.Name || c.Proposed.Schedule != j.Schedule {
+		t.Fatalf("proposed = %+v", c.Proposed)
+	}
+}
+
+// Changing only the name of an http job keeps its kind and request.
+func TestMCPUpdateHTTPJobKeepsSpec(t *testing.T) {
+	e := newEnv(t, nil)
+	j := e.job("h", func(in *service.JobInput) {
+		in.Kind, in.Command = "http", ""
+		in.HTTP = &runner.HTTPSpec{Method: "GET", URL: "https://example.com/h", Headers: map[string]string{"X-A": "1"}}
+	})
+	_, sec := e.token("write")
+	cs := e.connect(sec)
+	var out proposedOut
+	if res := call(t, cs, "update_job", map[string]any{"id": j.ID, "name": "renamed"}, &out); res.IsError {
+		t.Fatal(errText(res))
+	}
+	c, _ := e.svc.GetChange(t.Context(), out.ChangeID)
+	if c.Proposed.Name != "renamed" || c.Proposed.Kind != "http" || c.Proposed.HTTP == nil || c.Proposed.HTTP.URL != "https://example.com/h" || c.Proposed.HTTP.Headers["X-A"] != "1" {
+		t.Fatalf("proposed = %+v", c.Proposed)
+	}
+}
+
+func TestMCPGetJobHTTP(t *testing.T) {
+	e := newEnv(t, nil)
+	j := e.job("h", func(in *service.JobInput) {
+		in.Kind, in.Command = "http", ""
+		in.HTTP = &runner.HTTPSpec{Method: "GET", URL: "https://example.com/h", Headers: map[string]string{"Authorization": "Bearer ${T}"}}
+	})
+	_, sec := e.token("read")
+	cs := e.connect(sec)
+	var out struct {
+		Kind string `json:"kind"`
+		HTTP *struct {
+			URL     string            `json:"url"`
+			Headers map[string]string `json:"headers"`
+		} `json:"http"`
+	}
+	if res := call(t, cs, "get_job", map[string]any{"id": j.ID}, &out); res.IsError {
+		t.Fatal(errText(res))
+	}
+	if out.Kind != "http" || out.HTTP == nil || out.HTTP.URL != "https://example.com/h" || out.HTTP.Headers["Authorization"] != "Bearer ${T}" {
+		t.Fatalf("get_job = %+v", out)
 	}
 }
