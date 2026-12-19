@@ -296,6 +296,28 @@ func TestMCPCreateHTTPJobPending(t *testing.T) {
 	}
 }
 
+// http without kind means an http job, on create and on update.
+func TestMCPHTTPImpliesKind(t *testing.T) {
+	e := newEnv(t, nil)
+	j := e.job("j", nil)
+	_, sec := e.token("write")
+	cs := e.connect(sec)
+	var out proposedOut
+	if res := call(t, cs, "create_job", map[string]any{"name": "ping", "schedule": "0 2 * * *",
+		"http": map[string]any{"url": "https://example.com/ping"}}, &out); res.IsError {
+		t.Fatal(errText(res))
+	}
+	if c, _ := e.svc.GetChange(t.Context(), out.ChangeID); c.Proposed.Kind != "http" {
+		t.Fatalf("create proposed = %+v", c.Proposed)
+	}
+	if res := call(t, cs, "update_job", map[string]any{"id": j.ID, "http": map[string]any{"url": "https://example.com/x"}}, &out); res.IsError {
+		t.Fatal(errText(res))
+	}
+	if c, _ := e.svc.GetChange(t.Context(), out.ChangeID); c.Proposed.Kind != "http" || c.Proposed.HTTP == nil {
+		t.Fatalf("update proposed = %+v", c.Proposed)
+	}
+}
+
 func TestMCPUpdateJobToHTTP(t *testing.T) {
 	e := newEnv(t, nil)
 	j := e.job("j", nil)

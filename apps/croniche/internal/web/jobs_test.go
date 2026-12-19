@@ -509,6 +509,19 @@ func httpForm(name string) url.Values {
 	return v
 }
 
+func TestHTTPJobFormBodyCRLF(t *testing.T) {
+	e := newEnv(t)
+	c := withCookie(e.login())
+	f := httpForm("crlf")
+	f.Set("body", "a\r\nb")
+	if w := e.do("POST", "/jobs", f, c); w.Code != 303 {
+		t.Fatalf("create: %d %s", w.Code, w.Body)
+	}
+	if j, err := e.svc.GetJob(t.Context(), 1); err != nil || j.HTTP.Body != "a\nb" {
+		t.Fatalf("body %+v %v", j.HTTP, err)
+	}
+}
+
 func TestHTTPJobForm(t *testing.T) {
 	e := newEnv(t)
 	c := withCookie(e.login())

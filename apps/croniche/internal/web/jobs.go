@@ -408,7 +408,7 @@ func readJob(r *http.Request, d *jobFormData) (service.JobInput, error) {
 		return in, &service.ValidationError{Field: "retry_backoff_sec", Message: "must be a whole number"}
 	}
 	if d.Kind == service.KindHTTP {
-		in.HTTP = &runner.HTTPSpec{Method: d.Method, URL: d.URL, Body: d.Body}
+		in.HTTP = &runner.HTTPSpec{Method: d.Method, URL: d.URL, Body: strings.ReplaceAll(d.Body, "\r\n", "\n")}
 		if in.HTTP.ExpectStatus, err = intOr(d.Expect, 0); err != nil {
 			return in, &service.ValidationError{Field: "expect_status", Message: "must be a whole number"}
 		}

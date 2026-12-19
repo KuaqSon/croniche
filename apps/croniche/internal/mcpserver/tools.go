@@ -353,7 +353,7 @@ type createJobIn struct {
 
 // httpIn is the request of an http job.
 type httpIn struct {
-	Method       string            `json:"method,omitempty" jsonschema:"GET (default), POST, PUT, PATCH, DELETE or HEAD"`
+	Method       string            `json:"method,omitempty" jsonschema:"GET (default), POST, PUT, PATCH, DELETE, HEAD or OPTIONS"`
 	URL          string            `json:"url" jsonschema:"http or https URL; ${NAME} is replaced by the job's variable or env NAME"`
 	Headers      map[string]string `json:"headers,omitempty" jsonschema:"request headers; values may use ${NAME}. Put tokens in a secret variable and write Bearer ${NAME}, not the token itself"`
 	Body         string            `json:"body,omitempty" jsonschema:"request body; may use ${NAME}"`
@@ -437,6 +437,9 @@ func (d *deps) createJob(ctx context.Context, a service.Actor, in createJobIn) (
 	job := service.JobInput{Name: in.Name, Schedule: in.Schedule, Timezone: in.Timezone, Kind: in.Kind, Command: in.Command, Workdir: in.Workdir, HTTP: in.HTTP.spec(),
 		Env: in.Env, TimeoutSec: in.TimeoutSec, Enabled: in.Enabled == nil || *in.Enabled, VariableIDs: ids,
 		RetryMax: in.RetryMax, RetryBackoffSec: in.RetryBackoffSec, Tags: in.Tags}
+	if job.Kind == "" && job.HTTP != nil {
+		job.Kind = service.KindHTTP
+	}
 	if job.Timezone == "" {
 		job.Timezone = "UTC"
 	}
@@ -467,6 +470,9 @@ func (d *deps) updateJob(ctx context.Context, a service.Actor, in updateJobIn) (
 	set(&job.Command, in.Command)
 	if in.HTTP != nil {
 		job.HTTP = in.HTTP.spec()
+		if in.Kind == nil {
+			job.Kind = service.KindHTTP
+		}
 	}
 	set(&job.Workdir, in.Workdir)
 	if in.Env != nil {

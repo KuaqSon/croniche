@@ -246,8 +246,12 @@ func normalizeHTTP(in *JobInput) error {
 		return invalid("expect_status", "must be between 100 and 599, or 0 for any 2xx")
 	}
 	headers := make(map[string]string, len(h.Headers))
+	seen := make(map[string]bool, len(h.Headers))
 	for k, v := range h.Headers {
+		lk := strings.ToLower(k)
 		switch {
+		case seen[lk]:
+			return invalid("headers", "duplicate header "+k)
 		case !isToken(k):
 			return invalid("headers", "invalid header name "+k)
 		case strings.EqualFold(k, "Host"):
@@ -257,6 +261,7 @@ func normalizeHTTP(in *JobInput) error {
 		case !utf8.ValidString(v):
 			return invalid("headers", "value of "+k+" "+notUTF8)
 		}
+		seen[lk] = true
 		headers[k] = v
 	}
 	h.Headers = headers

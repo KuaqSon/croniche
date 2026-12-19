@@ -436,6 +436,9 @@ func TestHTTPJobValidation(t *testing.T) {
 		{"header name with space", func(i *JobInput) { i.HTTP.Headers = map[string]string{"Bad Name": "x"} }, "headers", false},
 		{"header value with newline", func(i *JobInput) { i.HTTP.Headers = map[string]string{"X-A": "a\nb"} }, "headers", false},
 		{"host header", func(i *JobInput) { i.HTTP.Headers = map[string]string{"host": "x"} }, "headers", false},
+		{"headers differing by case", func(i *JobInput) {
+			i.HTTP.Headers = map[string]string{"content-type": "a", "Content-Type": "b"}
+		}, "headers", false},
 		{"body too big", func(i *JobInput) { i.HTTP.Body = strings.Repeat("a", 100*1024+1) }, "body", false},
 		{"body max", func(i *JobInput) { i.HTTP.Body = strings.Repeat("a", 100*1024) }, "", true},
 		{"status 99", func(i *JobInput) { i.HTTP.ExpectStatus = 99 }, "expect_status", false},
