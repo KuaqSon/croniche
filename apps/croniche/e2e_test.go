@@ -713,5 +713,49 @@ func TestE2EStopRun(t *testing.T) {
 	if page := getBody(t, addr, runPath, cookie); strings.Contains(page, `action="`+runPath+`/stop"`) {
 		t.Error("finished run still shows Stop")
 	}
+
+	// A job that ignores SIGTERM shows as stopping until the runner kills it.
+	must(post(t, addr, "/jobs", cookie, url.Values{"name": {"stubborn"}, "schedule": {"0 0 1 1 *"}, "timezone": {"UTC"},
+		"command": {"trap '' TERM; sleep 61"}, "timeout_sec": {"120"}, "enabled": {"1"}}), 303, "create stubborn job")
+	if err := db.QueryRow(`SELECT id FROM jobs WHERE name='stubborn'`).Scan(&jobID); err != nil {
+		t.Fatal(err)
+	}
+	r = post(t, addr, "/jobs/"+strconv.Itoa(jobID)+"/run", cookie, url.Values{})
+	must(r, 303, "run stubborn")
+	runPath = r.Header.Get("Location")
+	waitFor(t, 10*time.Second, "sleep 61 to start", func() bool { return sleeping("61") }, srv)
+	begin = time.Now()
+	go func() { // the stop waits up to 5 seconds for the run to end
+		req, _ := http.NewRequest("POST", "http://"+addr+runPath+"/stop", strings.NewReader(""))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("Cookie", cookie)
+		if resp, err := client.Do(req); err == nil {
+			resp.Body.Close()
+		}
+	}()
+	waitFor(t, 3*time.Second, "the run page to show stopping", func() bool {
+		page := getBody(t, addr, runPath, cookie)
+		return strings.Contains(page, ">stopping</span>") && strings.Contains(page, `data-refresh="5"`)
+	}, srv)
+	if !sleeping("61") {
+		t.Error("stubborn job died before its grace ended")
+	}
+	waitFor(t, 10*time.Second, "the stubborn run to be interrupted", func() bool { return runStatus(db, "stubborn") == "interrupted" }, srv)
+	if d := time.Since(begin); d < 4*time.Second || sleeping("61") {
+		t.Errorf("stubborn run recorded after %v, process alive: %v", d, sleeping("61"))
+	}
+
+	// Shutdown waits for a stubborn job, well within systemd's TimeoutStopSec=15.
+	r = post(t, addr, "/jobs/"+strconv.Itoa(jobID)+"/run", cookie, url.Values{})
+	must(r, 303, "run stubborn again")
+	waitFor(t, 10*time.Second, "sleep 61 to start again", func() bool { return sleeping("61") }, srv)
+	begin = time.Now()
 	srv.stop(syscall.SIGTERM, 15*time.Second)
+	if d := time.Since(begin); !srv.exited() || d > 10*time.Second {
+		t.Errorf("serve took %v to exit with a stubborn job", d)
+	}
+	if sleeping("61") || runStatus(db, "stubborn") != "interrupted" {
+		t.Errorf("after shutdown: sleeping %v, status %q", sleeping("61"), runStatus(db, "stubborn"))
+	}
+	t.Logf("shutdown with a stubborn job took %v", time.Since(begin))
 }

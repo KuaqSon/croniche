@@ -222,6 +222,28 @@ func TestDisconnectKillsJob(t *testing.T) {
 	waitDead(t, pid, 7*time.Second)
 }
 
+func TestCancelWaitsForJobToExit(t *testing.T) {
+	c := startServer(t)
+	pidFile := filepath.Join(tempDir(t), "pid")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	errc := make(chan error, 1)
+	go func() {
+		_, err := c.Run(ctx, Request{Command: "trap '' TERM; echo $$ > " + pidFile + "; sleep 60", TimeoutSec: 60}, &bytes.Buffer{})
+		errc <- err
+	}()
+	pid := readPID(t, pidFile)
+	start := time.Now()
+	cancel()
+	err := <-errc
+	if d := time.Since(start); !errors.Is(err, context.Canceled) || d < 4*time.Second || d > 7*time.Second {
+		t.Fatalf("err=%v after %v", err, d)
+	}
+	if alive(pid) {
+		t.Fatal("Run returned while the job was still alive")
+	}
+}
+
 func TestServeShutdownStopsJobs(t *testing.T) {
 	l, sock := listen(t)
 	ctx, cancel := context.WithCancel(context.Background())

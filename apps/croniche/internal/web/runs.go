@@ -124,7 +124,7 @@ func (s *server) runDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	render(w, r, http.StatusOK, "run.html", page{Title: "Run " + strconv.FormatInt(id, 10), Nav: "jobs",
-		User: userFrom(r.Context()), Data: d, Refresh: run.Status == "running", PendingCount: n})
+		User: userFrom(r.Context()), Data: d, Refresh: run.Status == "running" || run.Status == "stopping", PendingCount: n})
 }
 
 func (s *server) runLog(w http.ResponseWriter, r *http.Request) {

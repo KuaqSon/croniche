@@ -8,8 +8,10 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -738,7 +740,7 @@ func TestRunnerThatNeverAnswers(t *testing.T) {
 		go func() { settle(s); close(done) }()
 		select {
 		case <-done:
-		case <-time.After(5 * time.Second):
+		case <-time.After(10 * time.Second): // the client waits out the runner's stop grace
 			s.Shutdown()
 			t.Fatal("run never ended")
 		}
@@ -1051,5 +1053,73 @@ func TestStopRunPending(t *testing.T) {
 	}
 	if !strings.Contains(allAudit(t, s), "run.stop") {
 		t.Fatal("stop that decided the outcome was not audited")
+	}
+}
+
+// A stopped job that ignores SIGTERM keeps its job busy, shown as stopping,
+// until the runner has killed it.
+func TestStopHoldsJobUntilExit(t *testing.T) {
+	s := newTestService(t)
+	old := stopWait
+	stopWait = 20 * time.Millisecond
+	t.Cleanup(func() { stopWait = old })
+	l := listenUnix(t)
+	rctx, cancel := context.WithCancel(ctx)
+	served := make(chan error, 1)
+	go func() { served <- runner.Serve(rctx, l) }()
+	defer func() { cancel(); <-served }()
+	s.runner = runner.Client{Socket: l.Addr().String()}
+
+	pidFile := filepath.Join(t.TempDir(), "pid")
+	in := goodJob("stubborn")
+	in.Command = "trap '' TERM; echo $$ > " + pidFile + "; sleep 60"
+	j, err := s.CreateJob(ctx, actor, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := s.RunNow(ctx, actor, j.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid := 0
+	for end := time.Now().Add(5 * time.Second); pid == 0 && time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
+		if b, err := os.ReadFile(pidFile); err == nil && strings.HasSuffix(string(b), "\n") {
+			pid, _ = strconv.Atoi(strings.TrimSpace(string(b)))
+		}
+	}
+	if pid == 0 {
+		t.Fatal("job never wrote its pid")
+	}
+	t.Cleanup(func() { syscall.Kill(pid, syscall.SIGKILL) })
+
+	start := time.Now()
+	if err := s.StopRun(ctx, actor, id); !errors.Is(err, ErrStopPending) {
+		t.Fatalf("StopRun = %v", err)
+	}
+	if r, _ := s.GetRun(ctx, id); r.Status != "stopping" {
+		t.Fatalf("GetRun = %+v", r)
+	}
+	if l, _ := s.LatestRuns(ctx, []int64{j.ID}); l[j.ID].Status != "stopping" {
+		t.Fatalf("LatestRuns = %+v", l)
+	}
+	t1 := time.Date(2026, 1, 2, 3, 5, 0, 0, time.UTC)
+	s.Fire(j.ID, t1) // still busy: skipped
+	settle(s)
+	if d := time.Since(start); d < 4*time.Second {
+		t.Fatalf("job released after %v", d)
+	}
+	if syscall.Kill(pid, 0) != syscall.ESRCH {
+		t.Fatal("job released while its process was alive")
+	}
+	runs := runsOf(t, s, j.ID)
+	if len(runs) != 2 || runs[0].Status != "skipped" || runs[1].Status != "interrupted" || runs[1].Reason != "stopped by user" {
+		t.Fatalf("runs = %+v", runs)
+	}
+
+	f := withRunner(s, nil)
+	s.Fire(j.ID, t1.Add(5*time.Minute))
+	settle(s)
+	if f.count() != 1 || runsOf(t, s, j.ID)[0].Status != "success" {
+		t.Fatalf("next Fire: calls=%d runs=%+v", f.count(), runsOf(t, s, j.ID))
 	}
 }

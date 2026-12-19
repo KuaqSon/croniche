@@ -21,7 +21,9 @@ import (
 )
 
 type Run struct {
-	ID, JobID               int64
+	ID, JobID int64
+	// Status is a runs.status value, or "stopping" for a running run that
+	// was asked to stop and whose process has not exited yet.
 	Trigger, Status, Reason string
 	ScheduledAt, FinishedAt *time.Time
 	StartedAt               time.Time
@@ -635,12 +637,26 @@ func scanRun(sc interface{ Scan(...any) error }) (Run, error) {
 	return r, nil
 }
 
+// markStopping shows a running run that was asked to stop as "stopping"; it
+// stays so until its process has exited and the result is recorded.
+func (s *Service) markStopping(r *Run) {
+	if r.Status != "running" {
+		return
+	}
+	s.runMu.Lock()
+	defer s.runMu.Unlock()
+	if st := s.busy[r.JobID].stop; st != nil && st.runID == r.ID && st.requested {
+		r.Status = "stopping"
+	}
+}
+
 // GetRun returns one run, or ErrNotFound.
 func (s *Service) GetRun(ctx context.Context, id int64) (Run, error) {
 	r, err := scanRun(s.db.QueryRowContext(ctx, `SELECT `+runCols+` FROM runs WHERE id=?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Run{}, ErrNotFound
 	}
+	s.markStopping(&r)
 	return r, err
 }
 
@@ -665,6 +681,7 @@ func (s *Service) LatestRuns(ctx context.Context, jobIDs []int64) (map[int64]Run
 		if err != nil {
 			return nil, err
 		}
+		s.markStopping(&r)
 		out[r.JobID] = r
 	}
 	return out, rows.Err()
@@ -687,6 +704,7 @@ func (s *Service) ListRuns(ctx context.Context, jobID int64, limit, offset int) 
 		if err != nil {
 			return nil, err
 		}
+		s.markStopping(&r)
 		out = append(out, r)
 	}
 	return out, rows.Err()
