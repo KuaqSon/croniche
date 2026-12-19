@@ -214,6 +214,13 @@ type varValue struct {
 	raw        []byte
 }
 
+// oldRunnerCommand is what a runner that predates HTTP jobs runs instead of
+// an HTTP job's request, which it does not know about.
+// ponytail: a plain shell line instead of a protocol version handshake; the
+// runner and the app ship in one binary, so only a runner left unrestarted
+// after an upgrade ever runs it.
+const oldRunnerCommand = `echo "croniche-runner is too old for HTTP jobs; restart it" >&2; exit 1`
+
 // begin loads the job with its variables and records the run in one transaction.
 // ok is false when there is nothing to execute: a disabled job on a schedule or
 // a retry, a repeated scheduled instant, or a run recorded as failed before it started.
@@ -251,7 +258,7 @@ func (s *Service) begin(ctx context.Context, id int64, trigger string, at *time.
 			env[k] = v
 		}
 		// checked when the job is saved, but its variables may have grown since
-		if status == "running" && jobBytes(job.Command, job.Workdir, env) > maxJobBytes {
+		if status == "running" && jobBytes(job.JobInput, env) > maxJobBytes {
 			status, reason = "failed", jobTooLarge
 		}
 		runID, inserted, err := insertRun(tx, id, trigger, at, attempt, status, reason, ms(s.now()), 0)
@@ -275,8 +282,11 @@ func (s *Service) begin(ctx context.Context, id int64, trigger string, at *time.
 		}
 		if status == "running" {
 			ok = true
+			if job.Kind == KindHTTP {
+				job.Command = oldRunnerCommand
+			}
 			l = launch{runID: runID, secrets: secrets, req: runner.Request{
-				Command: job.Command, Workdir: job.Workdir, Env: env, TimeoutSec: job.TimeoutSec},
+				Command: job.Command, Workdir: job.Workdir, Env: env, TimeoutSec: job.TimeoutSec, HTTP: job.HTTP},
 				trigger: trigger, at: at, attempt: attempt, retryMax: retryMax, backoffSec: job.RetryBackoffSec}
 		}
 		return nil

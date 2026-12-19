@@ -8,6 +8,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/KuaqSon/croniche/apps/croniche/internal/runner"
 )
 
 type fakeSched struct {
@@ -151,7 +153,7 @@ func TestJobAudit(t *testing.T) {
 		t.Fatal(err)
 	}
 	log := allAudit(t, s)
-	if !strings.Contains(log, `job.update|job:1|{"command":"echo hi","enabled":true,"env":{},"id":1,"name":"a"`) ||
+	if !strings.Contains(log, `job.update|job:1|{"command":"echo hi","enabled":true,"env":{},"http":null,"id":1,"kind":"shell","name":"a"`) ||
 		!strings.Contains(log, `"name":"a2"`) {
 		t.Fatalf("update audit lacks before/after:\n%s", log)
 	}
@@ -403,5 +405,111 @@ func TestListJobsFilter(t *testing.T) {
 	tags, err := s.ListTags(ctx)
 	if err != nil || !reflect.DeepEqual(tags, []string{"a_b", "axb", "backup", "prod", "production"}) {
 		t.Fatalf("tags %v %v", tags, err)
+	}
+}
+
+func httpJob(name string) JobInput {
+	in := goodJob(name)
+	in.Kind = KindHTTP
+	in.HTTP = &runner.HTTPSpec{Method: "POST", URL: "https://example.com/hook?t=${TOK}",
+		Headers: map[string]string{"Authorization": "Bearer ${TOK}"}, Body: `{"a":1}`, ExpectStatus: 204}
+	return in
+}
+
+func TestHTTPJobValidation(t *testing.T) {
+	s := newTestService(t)
+	cases := []struct {
+		name   string
+		mod    func(*JobInput)
+		field  string
+		accept bool
+	}{
+		{"unknown kind", func(i *JobInput) { i.Kind = "ftp" }, "kind", false},
+		{"no spec", func(i *JobInput) { i.HTTP = nil }, "url", false},
+		{"ftp url", func(i *JobInput) { i.HTTP.URL = "ftp://x" }, "url", false},
+		{"empty url", func(i *JobInput) { i.HTTP.URL = "" }, "url", false},
+		{"lower-case method", func(i *JobInput) { i.HTTP.Method = "get" }, "", true},
+		{"empty method", func(i *JobInput) { i.HTTP.Method = "" }, "", true},
+		{"trace", func(i *JobInput) { i.HTTP.Method = "TRACE" }, "method", false},
+		{"header name with space", func(i *JobInput) { i.HTTP.Headers = map[string]string{"Bad Name": "x"} }, "headers", false},
+		{"header value with newline", func(i *JobInput) { i.HTTP.Headers = map[string]string{"X-A": "a\nb"} }, "headers", false},
+		{"host header", func(i *JobInput) { i.HTTP.Headers = map[string]string{"host": "x"} }, "headers", false},
+		{"body too big", func(i *JobInput) { i.HTTP.Body = strings.Repeat("a", 100*1024+1) }, "body", false},
+		{"body max", func(i *JobInput) { i.HTTP.Body = strings.Repeat("a", 100*1024) }, "", true},
+		{"status 99", func(i *JobInput) { i.HTTP.ExpectStatus = 99 }, "expect_status", false},
+		{"status 600", func(i *JobInput) { i.HTTP.ExpectStatus = 600 }, "expect_status", false},
+		{"status any", func(i *JobInput) { i.HTTP.ExpectStatus = 0 }, "", true},
+		{"too large", func(i *JobInput) {
+			i.HTTP.Body = strings.Repeat("a", 100*1024)
+			i.HTTP.Headers = map[string]string{}
+			for n := range 32 {
+				i.HTTP.Headers[fmt.Sprintf("X-%d", n)] = strings.Repeat("a", 64*1024)
+			}
+		}, "env", false},
+	}
+	for i, c := range cases {
+		in := httpJob(fmt.Sprintf("job%d", i))
+		c.mod(&in)
+		_, err := s.CreateJob(ctx, actor, in)
+		var ve *ValidationError
+		if c.accept {
+			if err != nil {
+				t.Errorf("%s: want accepted, got %v", c.name, err)
+			}
+		} else if !errors.As(err, &ve) || ve.Field != c.field {
+			t.Errorf("%s: want ValidationError on %q, got %v", c.name, c.field, err)
+		}
+	}
+	in := httpJob("method")
+	in.HTTP.Method = " get "
+	j, err := s.CreateJob(ctx, actor, in)
+	if err != nil || j.HTTP.Method != "GET" {
+		t.Fatalf("method = %+v, %v", j.HTTP, err)
+	}
+	in = httpJob("default method")
+	in.HTTP.Method = ""
+	if j, err = s.CreateJob(ctx, actor, in); err != nil || j.HTTP.Method != "GET" {
+		t.Fatalf("default method = %+v, %v", j.HTTP, err)
+	}
+}
+
+func TestHTTPJobRoundTrip(t *testing.T) {
+	s := newTestService(t)
+	in := httpJob("h")
+	in.Workdir = "/tmp"
+	j, err := s.CreateJob(ctx, actor, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.GetJob(ctx, j.ID)
+	if err != nil || got.Kind != KindHTTP || got.Command != "" || got.Workdir != "" || !reflect.DeepEqual(got.HTTP, httpJob("h").HTTP) {
+		t.Fatalf("job = %+v, http = %+v, %v", got, got.HTTP, err)
+	}
+	a := allAudit(t, s)
+	if !strings.Contains(a, `"kind":"http"`) || !strings.Contains(a, `"Bearer ${TOK}"`) {
+		t.Fatalf("audit = %s", a)
+	}
+	up := goodJob("h")
+	up.HTTP = httpJob("x").HTTP // ignored for a shell job
+	got, err = s.UpdateJob(ctx, actor, j.ID, up)
+	if err != nil || got.Kind != KindShell || got.HTTP != nil || got.Command != "echo hi" {
+		t.Fatalf("shell = %+v, %v", got, err)
+	}
+	var col string
+	s.db.QueryRow(`SELECT http FROM jobs WHERE id=?`, j.ID).Scan(&col)
+	if col != "" {
+		t.Fatalf("http column = %q", col)
+	}
+}
+
+func TestListJobsSearchURL(t *testing.T) {
+	s := newTestService(t)
+	mustJob(t, s, "shell")
+	if _, err := s.CreateJob(ctx, actor, httpJob("hook")); err != nil {
+		t.Fatal(err)
+	}
+	jobs, err := s.ListJobs(ctx, JobFilter{Query: "example.com/ho"}, 0, 0)
+	if err != nil || len(jobs) != 1 || jobs[0].Name != "hook" {
+		t.Fatalf("jobs = %+v, %v", jobs, err)
 	}
 }

@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -549,5 +550,50 @@ func TestProposeTelegramClipsNames(t *testing.T) {
 		strings.Repeat("t", 63), strings.Repeat("é", 63), c.ID)
 	if got := f.all(); len(got) != 1 || got[0].form.Get("text") != want {
 		t.Fatalf("calls = %+v", got)
+	}
+}
+
+func TestOldPendingCreateWithoutKind(t *testing.T) {
+	s := newTestService(t)
+	agent := agentActor(t, s)
+	b, _ := json.Marshal(goodJob("old"))
+	var m map[string]any
+	json.Unmarshal(b, &m)
+	delete(m, "kind")
+	delete(m, "http")
+	b, _ = json.Marshal(m)
+	mustExec(t, s, `INSERT INTO pending_changes(action,payload,proposed_by_token,status,created_at) VALUES('create',?,?,'pending',0)`, string(b), agent.ID)
+	c, err := s.ApproveChange(ctx, actor, 1)
+	if err != nil || c.Status != "approved" {
+		t.Fatalf("approve: %+v, %v", c, err)
+	}
+	j, err := s.GetJob(ctx, *c.JobID)
+	if err != nil || j.Kind != KindShell || j.Command != "echo hi" {
+		t.Fatalf("job = %+v, %v", j, err)
+	}
+	f := withRunner(s, nil)
+	if _, err := s.RunNow(ctx, actor, j.ID); err != nil {
+		t.Fatal(err)
+	}
+	settle(s)
+	if f.calls[0].HTTP != nil || f.calls[0].Command != "echo hi" {
+		t.Fatalf("req = %+v", f.calls[0])
+	}
+}
+
+func TestProposeHTTPBidi(t *testing.T) {
+	s := newTestService(t)
+	agent := agentActor(t, s)
+	for _, mod := range []func(*JobInput){
+		func(i *JobInput) { i.HTTP.URL = "https://example.com/‮" },
+		func(i *JobInput) { i.HTTP.Headers = map[string]string{"X-A": "a‮b"} },
+		func(i *JobInput) { i.HTTP.Body = "a‮b" },
+	} {
+		in := httpJob("h")
+		mod(&in)
+		var ve *ValidationError
+		if _, err := s.ProposeCreate(ctx, agent, in); !errors.As(err, &ve) || ve.Message != bidiMsg {
+			t.Errorf("got %v", err)
+		}
 	}
 }

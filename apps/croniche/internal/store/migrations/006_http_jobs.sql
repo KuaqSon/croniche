@@ -1,0 +1,2 @@
+ALTER TABLE jobs ADD COLUMN kind TEXT NOT NULL DEFAULT 'shell' CHECK (kind IN ('shell','http'));
+ALTER TABLE jobs ADD COLUMN http TEXT NOT NULL DEFAULT '';

@@ -16,6 +16,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/KuaqSon/croniche/apps/croniche/internal/runner"
 	"github.com/KuaqSon/croniche/apps/croniche/internal/schedule"
 )
 
@@ -68,12 +69,23 @@ type JobInput struct {
 	RetryBackoffSec int `json:"retry_backoff_sec"`
 	// Tags are lower-case labels, stored sorted and without duplicates.
 	Tags []string `json:"tags"`
+	// Kind is KindShell (Command and Workdir) or KindHTTP (HTTP); empty means shell.
+	Kind string           `json:"kind"`
+	HTTP *runner.HTTPSpec `json:"http,omitempty"`
 }
+
+const (
+	KindShell = "shell"
+	KindHTTP  = "http"
+)
+
+// HTTPMethods are the methods an HTTP job may use.
+var HTTPMethods = []string{"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}
 
 // JobFilter narrows ListJobs; the zero value matches every job.
 type JobFilter struct {
 	Tag     string // one exact tag
-	Query   string // substring of the name or command, ignoring case
+	Query   string // substring of the name, command or HTTP request, ignoring case
 	Enabled *bool
 }
 
@@ -109,18 +121,6 @@ func normalizeJob(in *JobInput) error {
 		return invalid("timezone", "is not a valid time zone")
 	case schedule.Validate(in.Schedule, in.Timezone) != nil:
 		return invalid("schedule", "is not a supported cron schedule")
-	case strings.TrimSpace(in.Command) == "":
-		return invalid("command", "is required")
-	case len(in.Command) > maxCommandBytes:
-		return invalid("command", "must be at most 100 KiB")
-	case strings.ContainsRune(in.Command, 0):
-		return invalid("command", "must not contain NUL bytes")
-	case !utf8.ValidString(in.Command):
-		return invalid("command", notUTF8)
-	case !utf8.ValidString(in.Workdir):
-		return invalid("workdir", notUTF8)
-	case in.Workdir != "" && !filepath.IsAbs(in.Workdir):
-		return invalid("workdir", "must be an absolute path")
 	case in.TimeoutSec < 1 || in.TimeoutSec > maxTimeoutSec:
 		return invalid("timeout_sec", "must be between 1 and 604800")
 	case in.RetryMax < 0 || in.RetryMax > maxRetries:
@@ -145,6 +145,23 @@ func normalizeJob(in *JobInput) error {
 	if in.Env == nil {
 		in.Env = map[string]string{}
 	}
+	if in.Kind == "" {
+		in.Kind = KindShell
+	}
+	switch in.Kind {
+	case KindShell:
+		in.HTTP = nil
+		if err := checkCommand(in); err != nil {
+			return err
+		}
+	case KindHTTP:
+		in.Command, in.Workdir = "", ""
+		if err := normalizeHTTP(in); err != nil {
+			return err
+		}
+	default:
+		return invalid("kind", "must be shell or http")
+	}
 	tags := make([]string, 0, len(in.Tags))
 	for _, t := range in.Tags {
 		t, ok := NormalizeTag(t)
@@ -167,15 +184,100 @@ func normalizeJob(in *JobInput) error {
 	return nil
 }
 
+func checkCommand(in *JobInput) error {
+	switch {
+	case strings.TrimSpace(in.Command) == "":
+		return invalid("command", "is required")
+	case len(in.Command) > maxCommandBytes:
+		return invalid("command", "must be at most 100 KiB")
+	case strings.ContainsRune(in.Command, 0):
+		return invalid("command", "must not contain NUL bytes")
+	case !utf8.ValidString(in.Command):
+		return invalid("command", notUTF8)
+	case !utf8.ValidString(in.Workdir):
+		return invalid("workdir", notUTF8)
+	case in.Workdir != "" && !filepath.IsAbs(in.Workdir):
+		return invalid("workdir", "must be an absolute path")
+	}
+	return nil
+}
+
+// isToken reports whether s is an HTTP token (RFC 7230 tchar), as a header name must be.
+func isToken(s string) bool {
+	return s != "" && !strings.ContainsFunc(s, func(r rune) bool {
+		return r > '~' || !(r >= '0' && r <= '9' || r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z' || strings.ContainsRune("!#$%&'*+-.^_`|~", r))
+	})
+}
+
+// normalizeHTTP checks an HTTP job's request. The URL is checked only for its
+// scheme: ${NAME} may stand anywhere in it, the host included.
+func normalizeHTTP(in *JobInput) error {
+	if in.HTTP == nil {
+		return invalid("url", "is required")
+	}
+	h := *in.HTTP // a copy, so normalizing leaves the caller's spec alone
+	in.HTTP = &h
+	h.Method = strings.ToUpper(strings.TrimSpace(h.Method))
+	if h.Method == "" {
+		h.Method = "GET"
+	}
+	h.URL = strings.TrimSpace(h.URL)
+	rest, ok := strings.CutPrefix(strings.ToLower(h.URL), "https://")
+	if !ok {
+		rest, ok = strings.CutPrefix(strings.ToLower(h.URL), "http://")
+	}
+	switch {
+	case !slices.Contains(HTTPMethods, h.Method):
+		return invalid("method", "must be one of "+strings.Join(HTTPMethods, ", "))
+	case !ok || rest == "":
+		return invalid("url", "must start with http:// or https://")
+	case !utf8.ValidString(h.URL):
+		return invalid("url", notUTF8)
+	case strings.ContainsFunc(h.URL, func(r rune) bool { return r <= ' ' || r == 0x7f }):
+		return invalid("url", "must not contain spaces or control characters")
+	case len(h.Body) > maxCommandBytes:
+		return invalid("body", "must be at most 100 KiB")
+	case strings.ContainsRune(h.Body, 0):
+		return invalid("body", "must not contain NUL bytes")
+	case !utf8.ValidString(h.Body):
+		return invalid("body", notUTF8)
+	case h.ExpectStatus != 0 && (h.ExpectStatus < 100 || h.ExpectStatus > 599):
+		return invalid("expect_status", "must be between 100 and 599, or 0 for any 2xx")
+	}
+	headers := make(map[string]string, len(h.Headers))
+	for k, v := range h.Headers {
+		switch {
+		case !isToken(k):
+			return invalid("headers", "invalid header name "+k)
+		case strings.EqualFold(k, "Host"):
+			return invalid("headers", "Host cannot be set; put the host in the URL")
+		case strings.ContainsAny(v, "\r\n\x00"):
+			return invalid("headers", "value of "+k+" must not contain line breaks or NUL bytes")
+		case !utf8.ValidString(v):
+			return invalid("headers", "value of "+k+" "+notUTF8)
+		}
+		headers[k] = v
+	}
+	h.Headers = headers
+	return nil
+}
+
 func jobNameTaken(tx *sql.Tx, name string, exceptID int64) (bool, error) {
 	var n int
 	err := tx.QueryRow(`SELECT COUNT(*) FROM jobs WHERE name=? AND id<>?`, name, exceptID).Scan(&n)
 	return n > 0, err
 }
 
-// jobBytes is the size of what a job passes to the runner, before encoding.
-func jobBytes(command, workdir string, env map[string]string) int {
-	n := len(command) + len(workdir)
+// jobBytes is the size of what a job passes to the runner, before encoding;
+// env replaces in.Env, so a run can count its variables too.
+func jobBytes(in JobInput, env map[string]string) int {
+	n := len(in.Command) + len(in.Workdir)
+	if in.HTTP != nil {
+		n += len(in.HTTP.URL) + len(in.HTTP.Body)
+		for k, v := range in.HTTP.Headers {
+			n += len(k) + len(v)
+		}
+	}
 	for k, v := range env {
 		n += len(k) + len(v)
 	}
@@ -185,7 +287,7 @@ func jobBytes(command, workdir string, env map[string]string) int {
 // checkVariables requires the assigned variables to exist and to fit, together
 // with the rest of the job, in maxJobBytes.
 func checkVariables(tx *sql.Tx, in JobInput) error {
-	total := jobBytes(in.Command, in.Workdir, in.Env)
+	total := jobBytes(in, in.Env)
 	for _, id := range in.VariableIDs {
 		var n int
 		err := tx.QueryRow(`SELECT length(name)+length(value) FROM variables WHERE id=?`, id).Scan(&n)
@@ -215,16 +317,24 @@ func setJobVariables(tx *sql.Tx, id int64, ids []int64) error {
 	return nil
 }
 
-const jobCols = `id,name,schedule,timezone,command,workdir,env,timeout_sec,enabled,retry_max,retry_backoff_sec,tags,last_scheduled_at,created_at,updated_at`
+const jobCols = `id,name,schedule,timezone,command,workdir,env,timeout_sec,enabled,retry_max,retry_backoff_sec,tags,kind,http,last_scheduled_at,created_at,updated_at`
 
 type scanner interface{ Scan(...any) error }
 
 func scanJob(r scanner) (Job, error) {
 	var j Job
-	var env, tags string
+	var env, tags, spec string
 	var en, last, c, u int64
-	if err := r.Scan(&j.ID, &j.Name, &j.Schedule, &j.Timezone, &j.Command, &j.Workdir, &env, &j.TimeoutSec, &en, &j.RetryMax, &j.RetryBackoffSec, &tags, &last, &c, &u); err != nil {
+	if err := r.Scan(&j.ID, &j.Name, &j.Schedule, &j.Timezone, &j.Command, &j.Workdir, &env, &j.TimeoutSec, &en, &j.RetryMax, &j.RetryBackoffSec, &tags, &j.Kind, &spec, &last, &c, &u); err != nil {
 		return j, err
+	}
+	if spec != "" {
+		if err := json.Unmarshal([]byte(spec), &j.HTTP); err != nil {
+			return j, err
+		}
+		if j.HTTP.Headers == nil {
+			j.HTTP.Headers = map[string]string{}
+		}
 	}
 	if err := json.Unmarshal([]byte(env), &j.Env); err != nil {
 		return j, err
@@ -240,6 +350,15 @@ func scanJob(r scanner) (Job, error) {
 	j.LastScheduledAt, j.CreatedAt, j.UpdatedAt = fromMS(last), fromMS(c), fromMS(u)
 	j.VariableIDs = []int64{}
 	return j, nil
+}
+
+// httpColumn is the http column's value: the spec as JSON, or empty for a shell job.
+func httpColumn(h *runner.HTTPSpec) (string, error) {
+	if h == nil {
+		return "", nil
+	}
+	b, err := json.Marshal(h)
+	return string(b), err
 }
 
 func loadJob(tx *sql.Tx, id int64) (Job, error) {
@@ -268,7 +387,8 @@ func loadJob(tx *sql.Tx, id int64) (Job, error) {
 func jobAudit(j Job) map[string]any {
 	return map[string]any{"id": j.ID, "name": j.Name, "schedule": j.Schedule, "timezone": j.Timezone,
 		"command": j.Command, "workdir": j.Workdir, "env": j.Env, "timeout_sec": j.TimeoutSec,
-		"enabled": j.Enabled, "variable_ids": j.VariableIDs, "retry_max": j.RetryMax, "retry_backoff_sec": j.RetryBackoffSec, "tags": j.Tags}
+		"enabled": j.Enabled, "variable_ids": j.VariableIDs, "retry_max": j.RetryMax, "retry_backoff_sec": j.RetryBackoffSec, "tags": j.Tags,
+		"kind": j.Kind, "http": j.HTTP}
 }
 
 func jobTarget(id int64) string { return fmt.Sprintf("job:%d", id) }
@@ -330,10 +450,14 @@ func (s *Service) createJobTx(tx *sql.Tx, a Actor, in JobInput) (Job, error) {
 	if err != nil {
 		return Job{}, err
 	}
+	spec, err := httpColumn(in.HTTP)
+	if err != nil {
+		return Job{}, err
+	}
 	now := ms(s.now())
-	res, err := tx.Exec(`INSERT INTO jobs(name,schedule,timezone,command,workdir,env,timeout_sec,enabled,retry_max,retry_backoff_sec,tags,last_scheduled_at,created_at,updated_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, in.Name, in.Schedule, in.Timezone, in.Command, in.Workdir, string(env),
-		in.TimeoutSec, in.Enabled, in.RetryMax, in.RetryBackoffSec, strings.Join(in.Tags, " "), now, now, now)
+	res, err := tx.Exec(`INSERT INTO jobs(name,schedule,timezone,command,workdir,env,timeout_sec,enabled,retry_max,retry_backoff_sec,tags,kind,http,last_scheduled_at,created_at,updated_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, in.Name, in.Schedule, in.Timezone, in.Command, in.Workdir, string(env),
+		in.TimeoutSec, in.Enabled, in.RetryMax, in.RetryBackoffSec, strings.Join(in.Tags, " "), in.Kind, spec, now, now, now)
 	if err != nil {
 		return Job{}, err
 	}
@@ -387,12 +511,16 @@ func (s *Service) updateJobTx(tx *sql.Tx, a Actor, old Job, in JobInput) (Job, e
 	if err != nil {
 		return Job{}, err
 	}
+	spec, err := httpColumn(in.HTTP)
+	if err != nil {
+		return Job{}, err
+	}
 	last := ms(old.LastScheduledAt)
 	if in.Schedule != old.Schedule || in.Timezone != old.Timezone || (in.Enabled && !old.Enabled) {
 		last = ms(s.now())
 	}
-	if _, err := tx.Exec(`UPDATE jobs SET name=?,schedule=?,timezone=?,command=?,workdir=?,env=?,timeout_sec=?,enabled=?,retry_max=?,retry_backoff_sec=?,tags=?,last_scheduled_at=?,updated_at=? WHERE id=?`,
-		in.Name, in.Schedule, in.Timezone, in.Command, in.Workdir, string(env), in.TimeoutSec, in.Enabled, in.RetryMax, in.RetryBackoffSec, strings.Join(in.Tags, " "), last,
+	if _, err := tx.Exec(`UPDATE jobs SET name=?,schedule=?,timezone=?,command=?,workdir=?,env=?,timeout_sec=?,enabled=?,retry_max=?,retry_backoff_sec=?,tags=?,kind=?,http=?,last_scheduled_at=?,updated_at=? WHERE id=?`,
+		in.Name, in.Schedule, in.Timezone, in.Command, in.Workdir, string(env), in.TimeoutSec, in.Enabled, in.RetryMax, in.RetryBackoffSec, strings.Join(in.Tags, " "), in.Kind, spec, last,
 		s.nextUpdatedAt(old.UpdatedAt), id); err != nil {
 		return Job{}, err
 	}
@@ -530,8 +658,8 @@ func (f JobFilter) where() (string, []any) {
 	}
 	if f.Query != "" {
 		q := "%" + likeEscaper.Replace(f.Query) + "%"
-		conds = append(conds, `(name LIKE ? ESCAPE '\' OR command LIKE ? ESCAPE '\')`)
-		args = append(args, q, q)
+		conds = append(conds, `(name LIKE ? ESCAPE '\' OR command LIKE ? ESCAPE '\' OR http LIKE ? ESCAPE '\')`)
+		args = append(args, q, q, q)
 	}
 	if f.Enabled != nil {
 		conds = append(conds, `enabled=?`)

@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -1121,5 +1122,35 @@ func TestStopHoldsJobUntilExit(t *testing.T) {
 	settle(s)
 	if f.count() != 1 || runsOf(t, s, j.ID)[0].Status != "success" {
 		t.Fatalf("next Fire: calls=%d runs=%+v", f.count(), runsOf(t, s, j.ID))
+	}
+}
+
+func TestRunHTTPJobRequest(t *testing.T) {
+	s := newTestService(t)
+	v, _ := s.CreateVariable(ctx, actor, VariableInput{Name: "TOK", Kind: "secret", Value: str("hunter2")})
+	in := httpJob("h")
+	in.VariableIDs = []int64{v.ID}
+	j, err := s.CreateJob(ctx, actor, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := withRunner(s, func(_ context.Context, _ runner.Request, out io.Writer) (runner.Result, error) {
+		out.Write([]byte("tok=hunter2\n"))
+		return runner.Result{}, nil
+	})
+	id, _ := s.RunNow(ctx, actor, j.ID)
+	settle(s)
+	req := f.calls[0]
+	if !reflect.DeepEqual(req.HTTP, j.HTTP) || req.Env["TOK"] != "hunter2" ||
+		!strings.Contains(req.Command, "too old for HTTP jobs") || !strings.Contains(req.Command, "exit 1") {
+		t.Fatalf("req = %+v, http = %+v", req, req.HTTP)
+	}
+	rc, err := s.OpenRunLog(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rc.Close()
+	if b, _ := io.ReadAll(rc); string(b) != "tok=***\n" {
+		t.Fatalf("log = %q", b)
 	}
 }

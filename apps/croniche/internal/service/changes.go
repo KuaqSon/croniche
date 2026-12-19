@@ -50,6 +50,7 @@ func scanChange(r scanner) (Change, error) {
 	}
 	if c.Action != "delete" {
 		c.Proposed.RetryBackoffSec = DefaultRetryBackoffSec // a payload from before retries existed has none
+		c.Proposed.Kind = KindShell                         // nor from before HTTP jobs
 	}
 	if err := json.Unmarshal([]byte(payload), &c.Proposed); err != nil {
 		return c, err
@@ -104,6 +105,18 @@ func noBidi(in *JobInput) error {
 	for k, v := range in.Env {
 		if has(k) || has(v) {
 			return invalid("env", bidiMsg)
+		}
+	}
+	if h := in.HTTP; h != nil {
+		for _, f := range [][2]string{{"method", h.Method}, {"url", h.URL}, {"body", h.Body}} {
+			if has(f[1]) {
+				return invalid(f[0], bidiMsg)
+			}
+		}
+		for k, v := range h.Headers {
+			if has(k) || has(v) {
+				return invalid("headers", bidiMsg)
+			}
 		}
 	}
 	return nil
