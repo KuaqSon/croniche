@@ -136,11 +136,11 @@ func TestJobListShowsStateAndPages(t *testing.T) {
 		e.newJob(fmt.Sprintf("job%02d", i))
 	}
 	w := e.do("GET", "/", nil, c)
-	if n := strings.Count(w.Body.String(), `name="id"`); n != 50 || !strings.Contains(w.Body.String(), `?page=2`) {
-		t.Fatalf("page 1: %d rows, body %s", n, w.Body)
+	if n := strings.Count(w.Body.String(), `name="id"`); n != 100 || !strings.Contains(w.Body.String(), `?page=2`) {
+		t.Fatalf("page 1: %d rows", n)
 	}
 	w = e.do("GET", "/?page=2", nil, c)
-	if n := strings.Count(w.Body.String(), `name="id"`); n != 1 || !strings.Contains(w.Body.String(), "job50") || !strings.Contains(w.Body.String(), `?page=1`) {
+	if n := strings.Count(w.Body.String(), `name="id"`); n != 2 || !strings.Contains(w.Body.String(), "job50") || !strings.Contains(w.Body.String(), `?page=1`) {
 		t.Fatalf("page 2: %d rows", n)
 	}
 
@@ -415,5 +415,30 @@ func TestJobsPagerKeepsFilter(t *testing.T) {
 	body := e.do("GET", "/?tag=x&q=j", nil, c).Body.String()
 	if !strings.Contains(body, `href="?q=j&amp;tag=x&amp;page=2"`) {
 		t.Errorf("pager: %s", body)
+	}
+}
+
+func TestJobCardsLinkAndBulk(t *testing.T) {
+	e := newEnvRunner(t, fakeRunner{})
+	c := withCookie(e.login())
+	a, b := e.newJob("a"), e.newJob("b")
+	body := e.do("GET", "/", nil, c).Body.String()
+	cards := body[strings.Index(body, `<ul class="grid gap-3 md:hidden">`):]
+	if !strings.Contains(cards, fmt.Sprintf(`<a href="/jobs/%d" class="`, a.ID)) {
+		t.Fatal("card has no link to the job")
+	}
+	// The table and the cards each carry one checkbox per job; a browser submits both,
+	// and the server must treat the repeated id as one.
+	if n := strings.Count(body, fmt.Sprintf(`name="id" value="%d"`, a.ID)); n != 2 {
+		t.Fatalf("checkboxes for job %d: %d", a.ID, n)
+	}
+	id := fmt.Sprint(a.ID)
+	if w := e.do("POST", "/jobs/bulk", url.Values{"action": {"disable"}, "id": {id, id}}, c); w.Code != 303 {
+		t.Fatalf("bulk: %d", w.Code)
+	}
+	ja, _ := e.svc.GetJob(t.Context(), a.ID)
+	jb, _ := e.svc.GetJob(t.Context(), b.ID)
+	if ja.Enabled || !jb.Enabled {
+		t.Fatalf("enabled a=%v b=%v", ja.Enabled, jb.Enabled)
 	}
 }

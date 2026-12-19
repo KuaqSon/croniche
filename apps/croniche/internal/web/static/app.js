@@ -55,6 +55,15 @@
     }
   });
 
+  // The jobs list renders a table and a card list with one checkbox per job each; keep the two in step.
+  document.addEventListener("change", function (e) {
+    var t = e.target;
+    if (!t.matches("input[name=id]") || !t.form) return;
+    t.form.querySelectorAll("input[name=id]").forEach(function (box) {
+      if (box.value === t.value) box.checked = t.checked;
+    });
+  });
+
   // A [data-select-all] checkbox ticks every input[name=id] in its form.
   document.addEventListener("change", function (e) {
     if (!e.target.matches("[data-select-all]") || !e.target.form) return;
