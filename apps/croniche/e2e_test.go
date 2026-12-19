@@ -458,6 +458,95 @@ func TestE2EWebJobFlow(t *testing.T) {
 	srv.stop(syscall.SIGTERM, 15*time.Second)
 }
 
+func TestE2EHTTPJob(t *testing.T) {
+	e := newE2E(t)
+	const secretValue = "tok-e2e-http-secret-value"
+
+	var mu sync.Mutex
+	var auths []string
+	status := http.StatusOK
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.Method != "POST" || r.URL.Path != "/hook" {
+			http.NotFound(w, r)
+			return
+		}
+		auths = append(auths, r.Header.Get("Authorization"))
+		w.WriteHeader(status)
+		w.Write([]byte("hello from the api"))
+	}))
+	defer api.Close()
+
+	e.startRunner(t)
+	first := e.startServe(t)
+	first.addr(t)
+	first.stop(syscall.SIGTERM, 15*time.Second)
+	if out, err := e.admin(t, "correct horse 42"); err != nil {
+		t.Fatalf("admin: %v\n%s", err, out)
+	}
+	srv := e.startServe(t)
+	addr := srv.addr(t)
+
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := client.PostForm("http://"+addr+"/login", url.Values{"username": {"admin"}, "password": {"correct horse 42"}})
+	if err != nil || len(resp.Cookies()) != 1 {
+		t.Fatalf("login: %v %v", err, resp)
+	}
+	resp.Body.Close()
+	cookie := resp.Cookies()[0].Name + "=" + resp.Cookies()[0].Value
+	must := func(r *http.Response, want int, what string) {
+		t.Helper()
+		if r.StatusCode != want {
+			t.Fatalf("%s: %d, want %d\n%s", what, r.StatusCode, want, srv.out)
+		}
+	}
+
+	must(post(t, addr, "/variables", cookie, url.Values{"name": {"TOK"}, "kind": {"secret"}, "value": {secretValue}}), 303, "create variable")
+	db := openRO(t, e.data)
+	var varID int
+	if err := db.QueryRow(`SELECT id FROM variables WHERE name='TOK'`).Scan(&varID); err != nil {
+		t.Fatal(err)
+	}
+	must(post(t, addr, "/jobs", cookie, url.Values{
+		"name": {"http-job"}, "schedule": {"0 0 1 1 *"}, "timezone": {"UTC"}, "kind": {"http"},
+		"method": {"POST"}, "url": {"http://${HOST}/hook"}, "headers": {"Authorization: Bearer ${TOK}"},
+		"env": {"HOST=" + api.Listener.Addr().String()}, "timeout_sec": {"30"}, "variable_id": {strconv.Itoa(varID)},
+	}), 303, "create job")
+	var jobID int
+	if err := db.QueryRow(`SELECT id FROM jobs WHERE name='http-job'`).Scan(&jobID); err != nil {
+		t.Fatal(err)
+	}
+	runNow := func(want string) string {
+		t.Helper()
+		r := post(t, addr, "/jobs/"+strconv.Itoa(jobID)+"/run", cookie, url.Values{})
+		must(r, 303, "run now")
+		runPath := r.Header.Get("Location")
+		waitFor(t, 20*time.Second, "run to be "+want, func() bool { return runStatus(db, "http-job") == want }, srv)
+		logs := getBody(t, addr, runPath+"/log", cookie)
+		if strings.Contains(logs, secretValue) {
+			t.Errorf("log holds the secret:\n%s", logs)
+		}
+		return logs
+	}
+
+	logs := runNow("success")
+	if !strings.Contains(logs, "> POST http://${HOST}/hook") || !strings.Contains(logs, "< 200") || !strings.Contains(logs, "hello from the api") {
+		t.Errorf("success log:\n%s", logs)
+	}
+	mu.Lock()
+	if len(auths) != 1 || auths[0] != "Bearer "+secretValue {
+		t.Errorf("api saw Authorization %q", auths)
+	}
+	status = http.StatusInternalServerError
+	mu.Unlock()
+
+	if logs := runNow("failed"); !strings.Contains(logs, "expected 2xx, got 500") {
+		t.Errorf("failed log:\n%s", logs)
+	}
+	srv.stop(syscall.SIGTERM, 15*time.Second)
+}
+
 // tokenRE finds the one-time token on the page shown after creating it.
 var tokenRE = regexp.MustCompile(`id="token" value="(cnch_[A-Za-z0-9_-]{43})"`)
 

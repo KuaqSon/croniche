@@ -124,6 +124,22 @@ On a new server, run the Install steps except `admin` first, then restore as abo
 
 A restore brings back everything as it was at backup time, including the old password and the sessions that were open then.
 
+## HTTP jobs
+
+A job's **Type** is either a shell command or an HTTP request. An HTTP job has a method (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD` or `OPTIONS`), a URL that starts with `http://` or `https://`, optional headers (one `Name: value` per line; `Host` is not allowed), an optional body, and an expected status (blank or `0` accepts any 2xx). Why the runner sends it: [ADR 0009](../../docs/decisions/0009-http-jobs-in-runner.md).
+
+`${NAME}` in the URL, header values and body is replaced with the job's environment variable or assigned variable of that name, for example `Authorization: Bearer ${API_TOKEN}`. Only the braced form is replaced: `$NAME` stays as written, and so does `${NAME}` when the job has no such variable. The URL must start with `http://` or `https://` as written, so `${BASE}/hook` is refused; write `https://${HOST}/hook`.
+
+The run log shows `> METHOD <url>` with the URL as written (before `${NAME}` is replaced), then `< <status>`, then the response body, with secret values masked like any job output. The run is:
+
+- `success` when the status is the expected one (any 2xx by default);
+- `failed` with exit code 1 when it is another status (the log ends with `expected 2xx, got 500`), or when the request cannot be sent (the log ends with `error: ...`);
+- `timeout` when the job's timeout passes; Stop marks it `interrupted`.
+
+Redirects are followed up to 10 times, and `Authorization` is dropped when a redirect changes host. TLS certificates are always verified. The request is sent by `croniche-runner.service`, as the job user and from the server's address, and honours `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` when they are set in that service's environment.
+
+The app and the runner must run the same release: the Upgrade steps restart both. A runner left on an older release fails every HTTP run with `croniche-runner is too old for HTTP jobs; restart it`; run `systemctl restart croniche-runner.service`.
+
 ## MCP
 
 Create a token on the **Tokens** page and choose its scope (`read`, `operate` or `write`). Point an MCP client that speaks streamable HTTP at `https://cron.example.com/mcp` with the header `Authorization: Bearer <token>`. Job changes proposed with a `write` token wait on the **Approvals** page until you approve them. nginx needs no extra configuration for `/mcp`: responses are plain JSON, not streams.
