@@ -14,6 +14,7 @@ type pendingRetry struct {
 	trigger string
 	at      *time.Time // the failed run's scheduled instant; nil for a manual run
 	attempt int
+	due     bool // fired while its job was reserved for deletion; runs on release
 }
 
 // retryDelay is how long attempt (2 or more) waits after the previous one
@@ -81,10 +82,17 @@ func (s *Service) finish(jobID int64, l launch, status string, shutdown bool) {
 }
 
 // fireRetry starts a pending retry, unless it was cancelled meanwhile. It
-// claims the job like Fire does, so a busy job gets a skipped row.
+// claims the job like Fire does, so a busy job gets a skipped row. A job
+// reserved for deletion keeps the retry, marked due: release runs it if the
+// delete does not commit, and deleted drops it if it does.
 func (s *Service) fireRetry(jobID int64, p *pendingRetry) {
 	s.runMu.Lock()
 	if s.retries[jobID] != p {
+		s.runMu.Unlock()
+		return
+	}
+	if s.busy[jobID].deleting {
+		p.due = true
 		s.runMu.Unlock()
 		return
 	}

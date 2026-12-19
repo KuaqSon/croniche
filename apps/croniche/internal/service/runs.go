@@ -105,10 +105,17 @@ func (s *Service) claimLocked(id int64, at *time.Time) claimResult {
 	return claimed
 }
 
+// release frees the job. A retry that came due while the job was reserved
+// for a delete that did not commit runs now.
 func (s *Service) release(id int64) {
 	s.runMu.Lock()
 	delete(s.busy, id)
+	p := s.retries[id]
+	due := p != nil && p.due
 	s.runMu.Unlock()
+	if due {
+		s.fireRetry(id, p)
+	}
 }
 
 // Fire starts a scheduled run and returns at once. A job that is still running

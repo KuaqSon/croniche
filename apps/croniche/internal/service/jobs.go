@@ -437,7 +437,6 @@ func (s *Service) reserveDelete(id int64) error {
 		return ErrJobRunning
 	}
 	s.busy[id] = busyEntry{deleting: true}
-	s.stopRetryLocked(id, false) // the job and its runs are about to go
 	return nil
 }
 
@@ -449,8 +448,12 @@ func (s *Service) deleteJobTx(tx *sql.Tx, a Actor, old Job) error {
 	return s.audit(tx, a, "job.delete", jobTarget(old.ID), jobAudit(old), nil)
 }
 
-// deleted cleans up after a committed delete; the caller holds jobMu.
+// deleted cleans up after a committed delete; the caller holds jobMu and the
+// reservation. The job's pending retry goes silently: its failure went with the job.
 func (s *Service) deleted(id int64) {
+	s.runMu.Lock()
+	s.stopRetryLocked(id, false)
+	s.runMu.Unlock()
 	if err := os.RemoveAll(filepath.Join(s.dir, "logs", strconv.FormatInt(id, 10))); err != nil {
 		slog.Error("remove job logs", "job", id, "err", err)
 	}

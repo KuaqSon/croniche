@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"io"
 	"strings"
@@ -608,5 +609,90 @@ func TestNoRetryForDisabledJob(t *testing.T) {
 	settle(s)
 	if fr.count() != 0 || len(tg.all()) != 1 {
 		t.Fatalf("retries=%d alerts=%d", fr.count(), len(tg.all()))
+	}
+}
+
+// failedWithRetry fires a job that fails once and leaves its retry pending.
+func failedWithRetry(t *testing.T, s *Service) (Job, *fakeRetries, *fakeRunner) {
+	t.Helper()
+	fr := withFakeRetries(s)
+	j := retryJob(t, s, "j", 2)
+	f := withRunner(s, exitWith(1, 0))
+	s.Fire(j.ID, time.Date(2026, 1, 2, 3, 5, 0, 0, time.UTC))
+	settle(s)
+	if fr.count() != 1 || f.count() != 1 {
+		t.Fatalf("retries = %d, calls = %d", fr.count(), f.count())
+	}
+	return j, fr, f
+}
+
+func TestRetryKeptWhenDeleteNotApproved(t *testing.T) {
+	s := newTestService(t)
+	j, fr, f := failedWithRetry(t, s)
+	agent := agentActor(t, s)
+	c, err := s.ProposeDelete(ctx, agent, j.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, s, `UPDATE api_tokens SET revoked_at=1 WHERE id=?`, agent.ID)
+	if _, err := s.ApproveChange(ctx, actor, c.ID); !errors.Is(err, ErrChangeRevoked) {
+		t.Fatalf("err = %v", err)
+	}
+	fr.fire(s, 0)
+	if f.count() != 2 {
+		t.Fatalf("calls = %d, want the retry to run", f.count())
+	}
+}
+
+func TestRetryKeptWhenDeleteFails(t *testing.T) {
+	s := newTestService(t)
+	j, fr, f := failedWithRetry(t, s)
+	mustExec(t, s, `CREATE TRIGGER no_delete BEFORE DELETE ON jobs BEGIN SELECT RAISE(ABORT, 'no'); END`)
+	if err := s.DeleteJob(ctx, actor, j.ID); err == nil {
+		t.Fatal("delete succeeded")
+	}
+	fr.fire(s, 0)
+	if f.count() != 2 {
+		t.Fatalf("calls = %d, want the retry to run", f.count())
+	}
+}
+
+// A retry whose timer fires while its job is reserved for deletion waits for
+// the outcome: it runs on release if the delete did not commit, and is dropped
+// without an alert if it did.
+func TestRetryDueDuringDeleteReservation(t *testing.T) {
+	for _, commit := range []bool{false, true} {
+		s := newTestService(t)
+		tg := newFakeTelegram(t, s)
+		configureTelegram(t, s)
+		j, fr, f := failedWithRetry(t, s)
+		s.jobMu.Lock()
+		if err := s.reserveDelete(j.ID); err != nil {
+			t.Fatal(err)
+		}
+		fr.fn(0)()
+		if f.count() != 1 {
+			t.Fatalf("commit=%v: the retry ran during the reservation", commit)
+		}
+		if commit {
+			err := s.inTx(ctx, func(tx *sql.Tx) error { return s.deleteJobTx(tx, actor, j) })
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.deleted(j.ID)
+		}
+		s.release(j.ID)
+		s.jobMu.Unlock()
+		settle(s)
+		s.runMu.Lock()
+		pending := len(s.retries)
+		s.runMu.Unlock()
+		want := 2
+		if commit {
+			want = 1
+		}
+		if f.count() != want || pending != 0 || len(tg.all()) != 0 {
+			t.Fatalf("commit=%v: calls = %d, pending = %d, alerts = %d", commit, f.count(), pending, len(tg.all()))
+		}
 	}
 }

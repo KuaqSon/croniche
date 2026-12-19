@@ -99,7 +99,7 @@ systemctl restart croniche-runner.service croniche.service
 croniche version
 ```
 
-Jobs that are running at that moment are recorded as `interrupted`. Retries still waiting for their delay are dropped, as on any restart of `croniche.service`, and the failure behind a dropped retry is not reported; the next scheduled run of the job starts as usual. Jobs, variables, sessions and `/var/lib/croniche/secret.key` are kept. If a release changes the files in `deploy/`, install the units again and run `systemctl daemon-reload` before the restart. An older binary refuses a newer database; to go back, restore that backup.
+Jobs that are running at that moment are recorded as `interrupted`. Retries still waiting for their delay are dropped, as on any restart of `croniche.service`, and the failure behind a dropped retry is not reported; the next scheduled run of the job starts as usual. A run that fails before its command starts, because a secret variable cannot be decrypted or the job has grown too large, is recorded as `failed` and is not retried; it is alerted at once when Telegram is configured. Jobs, variables, sessions and `/var/lib/croniche/secret.key` are kept. If a release changes the files in `deploy/`, install the units again and run `systemctl daemon-reload` before the restart. An older binary refuses a newer database; to go back, restore that backup.
 
 ## Backup and restore
 
