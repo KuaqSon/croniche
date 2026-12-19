@@ -395,3 +395,53 @@ func TestChangeDiffTags(t *testing.T) {
 		t.Error("unchanged tag listed as changed")
 	}
 }
+
+func TestChangeDiffHTTP(t *testing.T) {
+	e := newEnv(t)
+	c := withCookie(e.login())
+	a := e.agent()
+	j, err := e.svc.CreateJob(t.Context(), user1, jobIn("hook"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	up := jobIn("hook")
+	up.Command, up.Kind = "", service.KindHTTP
+	up.HTTP = &runner.HTTPSpec{Method: "POST", URL: "https://example.com/x"}
+	if _, err := e.svc.ProposeUpdate(t.Context(), a, j.ID, j.UpdatedAt, up); err != nil {
+		t.Fatal(err)
+	}
+	b := e.do("GET", "/changes/1", nil, c).Body.String()
+	row := func(field string) string {
+		i := strings.Index(b, ">"+field+"<")
+		if i < 0 {
+			t.Fatalf("no row %s", field)
+		}
+		return b[strings.LastIndex(b[:i], "<tr"):][:strings.Index(b[strings.LastIndex(b[:i], "<tr"):], "</tr>")]
+	}
+	for _, f := range []string{"Type", "Method", "URL", "Command"} {
+		if !strings.Contains(row(f), "bg-muted") {
+			t.Errorf("%s not marked changed: %s", f, row(f))
+		}
+	}
+	if r := row("Command"); !strings.Contains(r, ">true<") || !strings.Contains(r, "(empty)") {
+		t.Errorf("Command row: %s", r)
+	}
+	if r := row("Expected status"); !strings.Contains(r, ">2xx<") {
+		t.Errorf("Expected status row: %s", r)
+	}
+
+	if _, err := e.svc.ProposeCreate(t.Context(), a, jobIn("plain")); err != nil {
+		t.Fatal(err)
+	}
+	b = e.do("GET", "/changes/2", nil, c).Body.String()
+	for _, f := range []string{"Method", "URL", "Headers", "Body", "Expected status"} {
+		if strings.Contains(b, ">"+f+"<") {
+			t.Errorf("shell create shows %s", f)
+		}
+	}
+	for _, f := range []string{">Command<", ">Workdir<", ">Type<"} {
+		if !strings.Contains(b, f) {
+			t.Errorf("shell create lacks %s", f)
+		}
+	}
+}

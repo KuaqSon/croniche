@@ -480,3 +480,101 @@ func TestJobDuplicate(t *testing.T) {
 		}
 	}
 }
+
+func TestParseHeaders(t *testing.T) {
+	got, err := parseHeaders("A: 1\nB:2\r\n\n")
+	if err != nil || !reflect.DeepEqual(got, map[string]string{"A": "1", "B": "2"}) {
+		t.Fatalf("%v %v", got, err)
+	}
+	_, err = parseHeaders("A: 1\nbad")
+	if ve, ok := err.(*service.ValidationError); !ok || ve.Field != "headers" || !strings.Contains(ve.Message, "line 2") {
+		t.Fatalf("%#v", err)
+	}
+	if _, err = parseHeaders("A: 1\na: 2"); err == nil {
+		t.Fatal("duplicate header accepted")
+	}
+	if s := formatHeaders(map[string]string{"B": "2", "A": "1"}); s != "A: 1\nB: 2" {
+		t.Fatalf("%q", s)
+	}
+}
+
+func httpForm(name string) url.Values {
+	v := jobForm(name)
+	v.Set("kind", "http")
+	v.Set("method", "POST")
+	v.Set("url", "https://example.com/hook?a=1&b=2")
+	v.Set("headers", "Authorization: Bearer ${TOK}")
+	v.Set("body", `{"ping":true}`)
+	v.Set("expect_status", "")
+	return v
+}
+
+func TestHTTPJobForm(t *testing.T) {
+	e := newEnv(t)
+	c := withCookie(e.login())
+	w := e.do("POST", "/jobs", httpForm("hook"), c) // the form's command "echo hi" is ignored
+	if w.Code != 303 {
+		t.Fatalf("create: %d %s", w.Code, w.Body)
+	}
+	j, err := e.svc.GetJob(t.Context(), 1)
+	want := &runner.HTTPSpec{Method: "POST", URL: "https://example.com/hook?a=1&b=2",
+		Headers: map[string]string{"Authorization": "Bearer ${TOK}"}, Body: `{"ping":true}`}
+	if err != nil || j.Kind != service.KindHTTP || j.Command != "" || !reflect.DeepEqual(j.HTTP, want) {
+		t.Fatalf("job %+v %+v %v", j, j.HTTP, err)
+	}
+
+	bad := httpForm("bad")
+	bad.Set("expect_status", "abc")
+	if w := e.do("POST", "/jobs", bad, c); w.Code != 422 || !strings.Contains(w.Body.String(), `id="expect_status-error"`) ||
+		!strings.Contains(w.Body.String(), "Expected status must be a whole number") {
+		t.Errorf("expect_status=abc: %d %s", w.Code, w.Body)
+	}
+
+	edit := e.do("GET", "/jobs/1/edit", nil, c).Body.String()
+	for _, s := range []string{`value="http" type="radio" checked`, `<option selected>POST</option>`,
+		`value="https://example.com/hook?a=1&amp;b=2"`, "Authorization: Bearer ${TOK}", "{&#34;ping&#34;:true}", `data-kind="http"`} {
+		if !strings.Contains(edit, s) {
+			t.Errorf("edit form lacks %q", s)
+		}
+	}
+
+	page := e.do("GET", "/jobs/1", nil, c).Body.String()
+	for _, s := range []string{">Method<", ">POST<", ">URL<", "https://example.com/hook?a=1&amp;b=2", "Authorization: Bearer ${TOK}",
+		">Body<", "{&#34;ping&#34;:true}", ">Expected status<", ">2xx<"} {
+		if !strings.Contains(page, s) {
+			t.Errorf("job page lacks %q", s)
+		}
+	}
+	if strings.Contains(page, ">Command<") {
+		t.Error("job page shows Command for an http job")
+	}
+
+	dup := e.do("GET", "/jobs/new?from=1", nil, c).Body.String()
+	for _, s := range []string{`value="http" type="radio" checked`, `<option selected>POST</option>`, "Authorization: Bearer ${TOK}", "{&#34;ping&#34;:true}"} {
+		if !strings.Contains(dup, s) {
+			t.Errorf("duplicate form lacks %q", s)
+		}
+	}
+
+	// Saving the edit form keeps the job http with the same request.
+	up := httpForm("hook")
+	up.Set("expect_status", "204")
+	if w := e.do("POST", "/jobs/1", up, c); w.Code != 303 {
+		t.Fatalf("update: %d %s", w.Code, w.Body)
+	}
+	want.ExpectStatus = 204
+	if j, _ = e.svc.GetJob(t.Context(), 1); j.Kind != service.KindHTTP || !reflect.DeepEqual(j.HTTP, want) {
+		t.Fatalf("after edit %+v %+v", j, j.HTTP)
+	}
+	if !strings.Contains(e.do("GET", "/jobs/1", nil, c).Body.String(), ">204<") {
+		t.Error("job page lacks expected status 204")
+	}
+
+	// A form without a kind field is a shell job.
+	if w := e.do("POST", "/jobs/1", jobForm("hook"), c); w.Code != 303 {
+		t.Fatalf("shell update: %d %s", w.Code, w.Body)
+	}
+	if j, _ = e.svc.GetJob(t.Context(), 1); j.Kind != service.KindShell || j.HTTP != nil || j.Command != "echo hi" {
+		t.Fatalf("after shell edit %+v", j)
+	}
+}

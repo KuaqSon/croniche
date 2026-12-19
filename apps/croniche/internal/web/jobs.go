@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/KuaqSon/croniche/apps/croniche/internal/runner"
 	"github.com/KuaqSon/croniche/apps/croniche/internal/schedule"
 	"github.com/KuaqSon/croniche/apps/croniche/internal/service"
 )
@@ -91,6 +92,39 @@ func formatEnv(env map[string]string) string {
 	lines := make([]string, 0, len(env))
 	for k, v := range env {
 		lines = append(lines, k+"="+v)
+	}
+	slices.Sort(lines)
+	return strings.Join(lines, "\n")
+}
+
+// parseHeaders reads one "Name: value" per line, splitting at the first ":".
+func parseHeaders(s string) (map[string]string, error) {
+	h := map[string]string{}
+	seen := map[string]bool{}
+	for i, line := range strings.Split(s, "\n") {
+		line = strings.TrimSuffix(line, "\r")
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		k, v, ok := strings.Cut(line, ":")
+		k = strings.TrimSpace(k)
+		if !ok {
+			return nil, &service.ValidationError{Field: "headers", Message: fmt.Sprintf("line %d: expected Name: value", i+1)}
+		}
+		if seen[strings.ToLower(k)] {
+			return nil, &service.ValidationError{Field: "headers", Message: fmt.Sprintf("line %d: %s is already set", i+1, k)}
+		}
+		seen[strings.ToLower(k)] = true
+		h[k] = strings.TrimSpace(v)
+	}
+	return h, nil
+}
+
+// formatHeaders is parseHeaders' inverse, sorted by name.
+func formatHeaders(h map[string]string) string {
+	lines := make([]string, 0, len(h))
+	for k, v := range h {
+		lines = append(lines, k+": "+v)
 	}
 	slices.Sort(lines)
 	return strings.Join(lines, "\n")
@@ -240,7 +274,8 @@ var fieldLabels = map[string]string{
 	"name": "Name", "schedule": "Schedule", "timezone": "Timezone", "command": "Command",
 	"workdir": "Working directory", "timeout_sec": "Timeout", "variable_ids": "Variables",
 	"tags": "Tags", "retry_max": "Retries", "retry_backoff_sec": "Retry delay",
-	"kind": "Kind", "scope": "Scope", "value": "Value", "description": "Description",
+	"kind": "Kind", "method": "Method", "url": "URL", "headers": "Headers", "body": "Body",
+	"expect_status": "Expected status", "scope": "Scope", "value": "Value", "description": "Description",
 }
 
 type jobFormData struct {
@@ -248,7 +283,12 @@ type jobFormData struct {
 	ID               int64
 	Name, Schedule   string
 	Timezone         string
+	Kind             string // shell or http; empty is shell
 	Command, Workdir string
+	Method, URL      string
+	Headers, Body    string
+	Expect           string // blank means any 2xx
+	Methods          []string
 	Env, Timeout     string
 	Retries, Backoff string
 	Tags             string // as typed: commas and/or spaces
@@ -265,7 +305,7 @@ func (s *server) showForm(w http.ResponseWriter, r *http.Request, status int, d 
 		fail(w, r, "list variables", err)
 		return
 	}
-	d.Variables = vars
+	d.Variables, d.Methods = vars, service.HTTPMethods
 	d.Preview = s.preview(d.Schedule, d.Timezone)
 	s.page(w, r, status, "job_form.html", d.Heading, "jobs", d)
 }
@@ -275,7 +315,13 @@ func formFromJob(j service.Job) jobFormData {
 	d := jobFormData{ID: j.ID, Name: j.Name, Schedule: j.Schedule,
 		Timezone: j.Timezone, Command: j.Command, Workdir: j.Workdir, Env: formatEnv(j.Env),
 		Timeout: strconv.Itoa(j.TimeoutSec), Retries: strconv.Itoa(j.RetryMax), Backoff: strconv.Itoa(j.RetryBackoffSec),
-		Tags: strings.Join(j.Tags, " "), Enabled: j.Enabled, Selected: map[int64]bool{}}
+		Tags: strings.Join(j.Tags, " "), Enabled: j.Enabled, Selected: map[int64]bool{}, Kind: j.Kind}
+	if h := j.HTTP; h != nil {
+		d.Method, d.URL, d.Headers, d.Body = h.Method, h.URL, formatHeaders(h.Headers), h.Body
+		if h.ExpectStatus != 0 {
+			d.Expect = strconv.Itoa(h.ExpectStatus)
+		}
+	}
 	for _, v := range j.VariableIDs {
 		d.Selected[v] = true
 	}
@@ -333,11 +379,15 @@ func readJob(r *http.Request, d *jobFormData) (service.JobInput, error) {
 	d.Command, d.Workdir, d.Env, d.Timeout = f.Get("command"), f.Get("workdir"), f.Get("env"), f.Get("timeout_sec")
 	d.Retries, d.Backoff = f.Get("retry_max"), f.Get("retry_backoff_sec")
 	d.Tags = f.Get("tags")
+	d.Kind, d.Method, d.URL, d.Headers, d.Body, d.Expect = f.Get("kind"), f.Get("method"), f.Get("url"), f.Get("headers"), f.Get("body"), f.Get("expect_status")
 	d.Enabled = f.Get("enabled") != ""
 	d.Selected = map[int64]bool{}
-	in := service.JobInput{Name: d.Name, Schedule: d.Schedule, Timezone: d.Timezone, Command: d.Command,
-		Workdir: strings.TrimSpace(d.Workdir), Enabled: d.Enabled,
+	in := service.JobInput{Name: d.Name, Schedule: d.Schedule, Timezone: d.Timezone, Kind: d.Kind, Enabled: d.Enabled,
 		Tags: strings.FieldsFunc(d.Tags, func(r rune) bool { return r == ',' || unicode.IsSpace(r) })}
+	// Both fieldsets are sent when JS is off; only the chosen kind's is read. No kind (an old form) is shell.
+	if d.Kind != service.KindHTTP {
+		in.Command, in.Workdir = d.Command, strings.TrimSpace(d.Workdir)
+	}
 	for _, v := range f["variable_id"] {
 		id, err := strconv.ParseInt(v, 10, 64)
 		if err != nil {
@@ -356,6 +406,15 @@ func readJob(r *http.Request, d *jobFormData) (service.JobInput, error) {
 	}
 	if in.RetryBackoffSec, err = intOr(d.Backoff, service.DefaultRetryBackoffSec); err != nil {
 		return in, &service.ValidationError{Field: "retry_backoff_sec", Message: "must be a whole number"}
+	}
+	if d.Kind == service.KindHTTP {
+		in.HTTP = &runner.HTTPSpec{Method: d.Method, URL: d.URL, Body: d.Body}
+		if in.HTTP.ExpectStatus, err = intOr(d.Expect, 0); err != nil {
+			return in, &service.ValidationError{Field: "expect_status", Message: "must be a whole number"}
+		}
+		if in.HTTP.Headers, err = parseHeaders(d.Headers); err != nil {
+			return in, err
+		}
 	}
 	in.Env, err = parseEnv(d.Env)
 	return in, err

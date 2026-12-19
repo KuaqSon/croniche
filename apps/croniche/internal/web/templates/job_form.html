@@ -21,9 +21,19 @@
 <input id="timezone" name="timezone" value="{{.Timezone}}" required autocomplete="off" spellcheck="false" class="h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-base shadow-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 md:text-sm dark:bg-input/30"{{if index .Errors "timezone"}} aria-invalid="true" aria-describedby="timezone-error"{{end}}>
 {{with index .Errors "timezone"}}<p id="timezone-error" class="text-sm text-destructive">{{.}}</p>{{end}}
 </div>
+<fieldset class="grid gap-3">
+<legend class="mb-1 text-sm font-medium leading-none">Type</legend>
+<div class="flex flex-wrap gap-x-6 gap-y-3">
+<div class="flex items-center gap-2"><input id="kind-shell" name="kind" value="shell" type="radio"{{if ne .Kind "http"}} checked{{end}} class="size-4 border border-input accent-primary"><label for="kind-shell" class="text-sm">Shell command</label></div>
+<div class="flex items-center gap-2"><input id="kind-http" name="kind" value="http" type="radio"{{if eq .Kind "http"}} checked{{end}} class="size-4 border border-input accent-primary"><label for="kind-http" class="text-sm">HTTP request</label></div>
+</div>
+{{with index .Errors "kind"}}<p id="kind-error" class="text-sm text-destructive">{{.}}</p>{{end}}
+</fieldset>
+<fieldset data-kind="shell" class="grid gap-6">
+<legend class="sr-only">Shell command</legend>
 <div class="grid gap-2">
 <label for="command" class="text-sm font-medium leading-none">Command</label>
-<textarea id="command" name="command" rows="8" required spellcheck="false" class="w-full rounded-md border border-input bg-transparent px-3 py-2 text-base shadow-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 md:text-sm dark:bg-input/30 min-h-32 font-mono"{{if index .Errors "command"}} aria-invalid="true" aria-describedby="command-error"{{end}}>
+<textarea id="command" name="command" rows="8" spellcheck="false" class="w-full rounded-md border border-input bg-transparent px-3 py-2 text-base shadow-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 md:text-sm dark:bg-input/30 min-h-32 font-mono"{{if index .Errors "command"}} aria-invalid="true" aria-describedby="command-error"{{end}}>
 {{.Command}}</textarea>
 {{with index .Errors "command"}}<p id="command-error" class="text-sm text-destructive">{{.}}</p>{{end}}
 </div>
@@ -33,6 +43,42 @@
 <p class="text-sm text-muted-foreground">Absolute path. Leave empty for the default.</p>
 {{with index .Errors "workdir"}}<p id="workdir-error" class="text-sm text-destructive">{{.}}</p>{{end}}
 </div>
+</fieldset>
+<fieldset data-kind="http" class="grid gap-6">
+<legend class="sr-only">HTTP request</legend>
+<div class="grid gap-2">
+<label for="method" class="text-sm font-medium leading-none">Method</label>
+<select id="method" name="method" class="h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-base shadow-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 md:text-sm dark:bg-input/30 sm:w-40"{{if index .Errors "method"}} aria-invalid="true" aria-describedby="method-error"{{end}}>
+{{range .Methods}}<option{{if eq . $.Data.Method}} selected{{end}}>{{.}}</option>{{end}}
+</select>
+{{with index .Errors "method"}}<p id="method-error" class="text-sm text-destructive">{{.}}</p>{{end}}
+</div>
+<div class="grid gap-2">
+<label for="url" class="text-sm font-medium leading-none">URL</label>
+<input id="url" name="url" value="{{.URL}}" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://" class="h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-base shadow-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 md:text-sm dark:bg-input/30 font-mono"{{if index .Errors "url"}} aria-invalid="true" aria-describedby="url-error"{{end}}>
+<p class="text-sm text-muted-foreground">${NAME} in the URL, headers or body becomes that variable or environment value.</p>
+{{with index .Errors "url"}}<p id="url-error" class="text-sm text-destructive">{{.}}</p>{{end}}
+</div>
+<div class="grid gap-2">
+<label for="headers" class="text-sm font-medium leading-none">Headers</label>
+<textarea id="headers" name="headers" rows="3" spellcheck="false" placeholder="Name: value" class="w-full rounded-md border border-input bg-transparent px-3 py-2 text-base shadow-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 md:text-sm dark:bg-input/30 min-h-16 font-mono"{{if index .Errors "headers"}} aria-invalid="true" aria-describedby="headers-error"{{end}}>
+{{.Headers}}</textarea>
+<p class="text-sm text-muted-foreground">One Name: value per line.</p>
+{{with index .Errors "headers"}}<p id="headers-error" class="text-sm text-destructive">{{.}}</p>{{end}}
+</div>
+<div class="grid gap-2">
+<label for="body" class="text-sm font-medium leading-none">Body</label>
+<textarea id="body" name="body" rows="6" spellcheck="false" class="w-full rounded-md border border-input bg-transparent px-3 py-2 text-base shadow-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 md:text-sm dark:bg-input/30 min-h-24 font-mono"{{if index .Errors "body"}} aria-invalid="true" aria-describedby="body-error"{{end}}>
+{{.Body}}</textarea>
+{{with index .Errors "body"}}<p id="body-error" class="text-sm text-destructive">{{.}}</p>{{end}}
+</div>
+<div class="grid gap-2">
+<label for="expect_status" class="text-sm font-medium leading-none">Expected status</label>
+<input id="expect_status" name="expect_status" value="{{.Expect}}" inputmode="numeric" autocomplete="off" placeholder="2xx" class="h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-base shadow-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 md:text-sm dark:bg-input/30 sm:w-40"{{if index .Errors "expect_status"}} aria-invalid="true" aria-describedby="expect_status-error"{{end}}>
+<p class="text-sm text-muted-foreground">Leave empty to accept any 2xx.</p>
+{{with index .Errors "expect_status"}}<p id="expect_status-error" class="text-sm text-destructive">{{.}}</p>{{end}}
+</div>
+</fieldset>
 <div class="grid gap-2">
 <label for="env" class="text-sm font-medium leading-none">Environment</label>
 <textarea id="env" name="env" rows="4" spellcheck="false" placeholder="KEY=VALUE" class="w-full rounded-md border border-input bg-transparent px-3 py-2 text-base shadow-xs outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 md:text-sm dark:bg-input/30 min-h-16 font-mono"{{if index .Errors "env"}} aria-invalid="true" aria-describedby="env-error"{{end}}>

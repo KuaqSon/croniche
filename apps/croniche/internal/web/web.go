@@ -31,11 +31,12 @@ const (
 var templateFS embed.FS
 
 var templates = template.Must(template.New("").Funcs(template.FuncMap{
-	"asset": asset,
-	"ts":    ts,
-	"tsp":   tsp,
-	"dur":   dur,
-	"bytes": byteSize,
+	"asset":   asset,
+	"ts":      ts,
+	"tsp":     tsp,
+	"dur":     dur,
+	"bytes":   byteSize,
+	"headers": formatHeaders,
 }).ParseFS(templateFS, "templates/*.html"))
 
 // page is the data every signed-in page gets. Nav is jobs, variables, audit, changes, tokens or settings.

@@ -24,8 +24,16 @@
 <dl class="mt-4 grid gap-4 px-6 text-sm">
 <div><dt class="text-muted-foreground">Schedule</dt><dd class="font-mono text-xs">{{.Job.Schedule}}</dd></div>
 <div><dt class="text-muted-foreground">Timezone</dt><dd>{{.Job.Timezone}}</dd></div>
+{{with .Job.HTTP}}
+<div><dt class="text-muted-foreground">Method</dt><dd class="font-mono text-xs">{{.Method}}</dd></div>
+<div><dt class="text-muted-foreground">URL</dt><dd class="font-mono text-xs [overflow-wrap:anywhere]">{{.URL}}</dd></div>
+<div><dt class="text-muted-foreground">Headers</dt><dd class="mt-1">{{with .Headers}}<pre class="whitespace-pre-wrap [overflow-wrap:anywhere] rounded-lg border bg-muted/50 p-3 font-mono text-xs">{{headers .}}</pre>{{else}}<span class="text-muted-foreground">None</span>{{end}}</dd></div>
+<div><dt class="text-muted-foreground">Body</dt><dd class="mt-1">{{with .Body}}<pre class="max-h-96 overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] rounded-lg border bg-muted/50 p-3 font-mono text-xs">{{.}}</pre>{{else}}<span class="text-muted-foreground">None</span>{{end}}</dd></div>
+<div><dt class="text-muted-foreground">Expected status</dt><dd>{{with .ExpectStatus}}{{.}}{{else}}2xx{{end}}</dd></div>
+{{else}}
 <div><dt class="text-muted-foreground">Command</dt><dd class="mt-1"><pre class="overflow-auto whitespace-pre-wrap break-all rounded-lg border bg-muted/50 p-3 font-mono text-xs">{{.Job.Command}}</pre></dd></div>
 <div><dt class="text-muted-foreground">Working directory</dt><dd class="font-mono text-xs">{{if .Job.Workdir}}{{.Job.Workdir}}{{else}}<span class="font-sans text-sm text-muted-foreground">Default</span>{{end}}</dd></div>
+{{end}}
 <div><dt class="text-muted-foreground">Timeout</dt><dd>{{.Job.TimeoutSec}} s</dd></div>
 <div><dt class="text-muted-foreground">Tags</dt><dd>{{range .Job.Tags}}<a href="/?tag={{.}}" class="mr-1 inline-flex items-center rounded-md border px-2 py-0.5 text-xs font-medium text-foreground outline-none hover:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring/50">{{.}}</a>{{else}}<span class="text-muted-foreground">None</span>{{end}}</dd></div>
 <div><dt class="text-muted-foreground">Retries</dt><dd>{{if .Job.RetryMax}}{{.Job.RetryMax}}, first after {{.Job.RetryBackoffSec}} s{{else}}<span class="text-muted-foreground">None</span>{{end}}</dd></div>

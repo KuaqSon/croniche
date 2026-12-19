@@ -1,6 +1,7 @@
 package web
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/KuaqSon/croniche/apps/croniche/internal/runner"
 	"github.com/KuaqSon/croniche/apps/croniche/internal/service"
 )
 
@@ -114,12 +116,35 @@ func shown(v string) string {
 	return v
 }
 
-// fields lists the job fields in display order; cur and prop are the values on each side.
-func fields(in service.JobInput) [][2]string {
-	return [][2]string{
-		{"Name", in.Name}, {"Schedule", in.Schedule}, {"Timezone", in.Timezone}, {"Command", in.Command},
-		{"Workdir", in.Workdir}, {"Timeout (s)", strconv.Itoa(in.TimeoutSec)}, {"Enabled", strconv.FormatBool(in.Enabled)},
-		{"Tags", strings.Join(in.Tags, " ")}, {"Retries", strconv.Itoa(in.RetryMax)}, {"Retry delay (s)", strconv.Itoa(in.RetryBackoffSec)},
+// field is one job field for the diff. A kind-specific field (opt) is left
+// out when both sides are empty, and an empty side shows as (empty).
+type field struct {
+	name, value string
+	opt         bool
+}
+
+// fields lists the job fields in display order. The handler pairs the two
+// sides by index, so the list has the same rows for every job.
+func fields(in service.JobInput) []field {
+	var h runner.HTTPSpec
+	if in.HTTP != nil {
+		h = *in.HTTP
+	}
+	expect := ""
+	if in.HTTP != nil {
+		expect = "2xx"
+		if h.ExpectStatus != 0 {
+			expect = strconv.Itoa(h.ExpectStatus)
+		}
+	}
+	return []field{
+		{"Name", in.Name, false}, {"Schedule", in.Schedule, false}, {"Timezone", in.Timezone, false},
+		{"Type", cmp.Or(in.Kind, service.KindShell), false}, {"Command", in.Command, true}, {"Workdir", in.Workdir, false},
+		{"Method", h.Method, true}, {"URL", h.URL, true}, {"Headers", formatHeaders(h.Headers), true},
+		{"Body", h.Body, true}, {"Expected status", expect, true},
+		{"Timeout (s)", strconv.Itoa(in.TimeoutSec), false}, {"Enabled", strconv.FormatBool(in.Enabled), false},
+		{"Tags", strings.Join(in.Tags, " "), false}, {"Retries", strconv.Itoa(in.RetryMax), false},
+		{"Retry delay (s)", strconv.Itoa(in.RetryBackoffSec), false},
 	}
 }
 
@@ -180,7 +205,13 @@ func (s *server) change(w http.ResponseWriter, r *http.Request) {
 	}
 	cf, pf := fields(cur), fields(prop)
 	for i := range pf {
-		row := diffRow{Field: pf[i][0], Current: cf[i][1], Proposed: pf[i][1]}
+		row := diffRow{Field: pf[i].name, Current: cf[i].value, Proposed: pf[i].value}
+		if pf[i].opt { // a create's current side is the zero job, so empty here
+			if row.Current == "" && row.Proposed == "" {
+				continue
+			}
+			row.Current, row.Proposed = shown(row.Current), shown(row.Proposed)
+		}
 		if c.Action == "create" {
 			row.Current = ""
 		}

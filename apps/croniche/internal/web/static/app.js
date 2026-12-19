@@ -36,6 +36,17 @@
     });
   }
 
+  // The job form shows only the fieldset of the chosen type; without JS both show.
+  var kinds = document.querySelectorAll("input[name=kind]");
+  var showKind = function () {
+    var on = document.querySelector("input[name=kind]:checked");
+    document.querySelectorAll("fieldset[data-kind]").forEach(function (fs) {
+      fs.hidden = !!on && fs.dataset.kind !== on.value;
+    });
+  };
+  kinds.forEach(function (el) { el.addEventListener("change", showKind); });
+  if (kinds.length) showKind();
+
   // Reload a page with data-refresh every that many seconds. A timer, unlike a
   // meta refresh, can be cancelled, so it cannot replace a form being sent.
   var reload, secs = Number(document.body.dataset.refresh);
