@@ -3,9 +3,11 @@ package runner
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -75,6 +77,67 @@ func TestHTTPJobNetworkError(t *testing.T) {
 		out, res := run(t, c, Request{HTTP: &HTTPSpec{Method: "GET", URL: url}})
 		if res.ExitCode != 1 || !strings.Contains(out, "error: ") {
 			t.Fatalf("%s: out=%q res=%+v", url, out, res)
+		}
+	}
+}
+
+func TestHTTPJobErrorHidesExpandedURL(t *testing.T) {
+	c := startServer(t)
+	for _, url := range []string{"http://127.0.0.1:1/?t=${TOK}", "http://[::1${TOK}/"} {
+		out, res := run(t, c, Request{HTTP: &HTTPSpec{Method: "GET", URL: url}, Env: map[string]string{"TOK": "s3cr3t"}})
+		if res.ExitCode != 1 || !strings.Contains(out, "error: ") || strings.Contains(out, "s3cr3t") {
+			t.Fatalf("%s: out=%q res=%+v", url, out, res)
+		}
+	}
+}
+
+// endless streams zeros until the client goes away.
+func endless(t *testing.T) *httptest.Server {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.Copy(w, zeros{}) }))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func stalledHTTP(t *testing.T, sock string, req Request) net.Conn {
+	conn, err := net.Dial("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	json.NewEncoder(conn).Encode(req)
+	return conn
+}
+
+func TestHTTPJobShutdownWithStalledClient(t *testing.T) {
+	c, cancel, done := startCancellable(t)
+	stalledHTTP(t, c.Socket, Request{HTTP: &HTTPSpec{Method: "GET", URL: endless(t).URL}, TimeoutSec: 60})
+	time.Sleep(300 * time.Millisecond) // let the output back up
+	cancel()
+	waitServed(t, done, 4*time.Second)
+}
+
+func TestHTTPJobTimeoutWithStalledClient(t *testing.T) {
+	old := writeTimeout
+	writeTimeout = 500 * time.Millisecond
+	t.Cleanup(func() { writeTimeout = old }) // after the server stops: cleanups run last-in first-out
+	conn := stalledHTTP(t, startServer(t).Socket, Request{HTTP: &HTTPSpec{Method: "GET", URL: endless(t).URL}, TimeoutSec: 1})
+	time.Sleep(3 * time.Second) // timeout plus two write deadlines: the runner must have given up by now
+	conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	dec := json.NewDecoder(conn)
+	for {
+		var m message
+		err := dec.Decode(&m)
+		if m.Result != nil {
+			t.Fatalf("stalled job kept its connection past the timeout: %+v", m.Result)
+		}
+		if err != nil {
+			if !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+				var se *json.SyntaxError
+				if !errors.As(err, &se) {
+					t.Fatalf("err=%v", err)
+				}
+			}
+			return
 		}
 	}
 }

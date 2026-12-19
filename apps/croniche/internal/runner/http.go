@@ -2,9 +2,11 @@ package runner
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -34,6 +36,8 @@ func executeHTTP(ctx context.Context, req Request, emit func([]byte) error, ende
 		ctx, stop = context.WithTimeout(ctx, time.Duration(req.TimeoutSec)*time.Second)
 		defer stop()
 	}
+	// emit runs on this goroutine: once the job stops, bound its writes as execute does
+	defer context.AfterFunc(ctx, ended)()
 
 	atLineStart := true
 	out := func(b []byte) bool {
@@ -59,13 +63,17 @@ func executeHTTP(ctx context.Context, req Request, emit func([]byte) error, ende
 		case context.Canceled: // the client, shutdown or a failed emit
 			return Result{}, true
 		}
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			err = ue.Err // ue quotes the expanded URL, which may carry secrets
+		}
 		line("error: " + err.Error())
 		return Result{ExitCode: 1}, false
 	}
 
 	h := req.HTTP
 	if !line("> " + h.Method + " " + h.URL) {
-		return Result{}, true
+		return fail(nil)
 	}
 	var body io.Reader
 	if h.Body != "" {
@@ -84,13 +92,13 @@ func executeHTTP(ctx context.Context, req Request, emit func([]byte) error, ende
 	}
 	defer resp.Body.Close()
 	if !line("< " + resp.Status) {
-		return Result{}, true
+		return fail(nil)
 	}
 	buf := make([]byte, 32<<10)
 	for {
 		n, err := resp.Body.Read(buf)
 		if n > 0 && !out(buf[:n]) {
-			return Result{}, true
+			return fail(nil)
 		}
 		if err == io.EOF {
 			break
