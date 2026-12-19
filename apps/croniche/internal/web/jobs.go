@@ -270,33 +270,59 @@ func (s *server) showForm(w http.ResponseWriter, r *http.Request, status int, d 
 	s.page(w, r, status, "job_form.html", d.Heading, "jobs", d)
 }
 
-func (s *server) newJob(w http.ResponseWriter, r *http.Request) {
-	s.showForm(w, r, http.StatusOK, jobFormData{Heading: "New job", Action: "/jobs", Timezone: defaultTimezone,
-		Timeout: strconv.Itoa(defaultTimeout), Retries: "0", Backoff: strconv.Itoa(service.DefaultRetryBackoffSec), Enabled: true})
-}
-
-func (s *server) editJob(w http.ResponseWriter, r *http.Request) {
-	id, ok := formID(r, "id")
-	if !ok {
-		notFound(w)
-		return
-	}
-	j, err := s.svc.GetJob(r.Context(), id)
-	switch {
-	case errors.Is(err, service.ErrNotFound):
-		notFound(w)
-		return
-	case err != nil:
-		fail(w, r, "get job", err)
-		return
-	}
-	d := jobFormData{Heading: "Edit job", Action: fmt.Sprintf("/jobs/%d", id), ID: id, Name: j.Name, Schedule: j.Schedule,
+// formFromJob is the one place a stored job becomes form data; callers set the heading and action.
+func formFromJob(j service.Job) jobFormData {
+	d := jobFormData{ID: j.ID, Name: j.Name, Schedule: j.Schedule,
 		Timezone: j.Timezone, Command: j.Command, Workdir: j.Workdir, Env: formatEnv(j.Env),
 		Timeout: strconv.Itoa(j.TimeoutSec), Retries: strconv.Itoa(j.RetryMax), Backoff: strconv.Itoa(j.RetryBackoffSec),
 		Tags: strings.Join(j.Tags, " "), Enabled: j.Enabled, Selected: map[int64]bool{}}
 	for _, v := range j.VariableIDs {
 		d.Selected[v] = true
 	}
+	return d
+}
+
+// getJobForm loads the job named by id, answering 404 or 500 itself when it cannot.
+func (s *server) getJobForm(w http.ResponseWriter, r *http.Request, id int64, ok bool) (jobFormData, bool) {
+	if !ok {
+		notFound(w)
+		return jobFormData{}, false
+	}
+	j, err := s.svc.GetJob(r.Context(), id)
+	switch {
+	case errors.Is(err, service.ErrNotFound):
+		notFound(w)
+		return jobFormData{}, false
+	case err != nil:
+		fail(w, r, "get job", err)
+		return jobFormData{}, false
+	}
+	return formFromJob(j), true
+}
+
+// newJob shows an empty form, or with ?from=<id> a copy of that job (disabled, name suffixed).
+func (s *server) newJob(w http.ResponseWriter, r *http.Request) {
+	d := jobFormData{Timezone: defaultTimezone, Timeout: strconv.Itoa(defaultTimeout), Retries: "0",
+		Backoff: strconv.Itoa(service.DefaultRetryBackoffSec), Enabled: true}
+	if from := r.URL.Query().Get("from"); from != "" {
+		id, err := strconv.ParseInt(from, 10, 64)
+		var ok bool
+		if d, ok = s.getJobForm(w, r, id, err == nil && id > 0); !ok {
+			return
+		}
+		d.ID, d.Name, d.Enabled = 0, d.Name+" (copy)", false
+	}
+	d.Heading, d.Action = "New job", "/jobs"
+	s.showForm(w, r, http.StatusOK, d)
+}
+
+func (s *server) editJob(w http.ResponseWriter, r *http.Request) {
+	id, ok := formID(r, "id")
+	d, ok := s.getJobForm(w, r, id, ok)
+	if !ok {
+		return
+	}
+	d.Heading, d.Action = "Edit job", fmt.Sprintf("/jobs/%d", id)
 	s.showForm(w, r, http.StatusOK, d)
 }
 

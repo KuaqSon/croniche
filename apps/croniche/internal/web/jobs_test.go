@@ -442,3 +442,41 @@ func TestJobCardsLinkAndBulk(t *testing.T) {
 		t.Fatalf("enabled a=%v b=%v", ja.Enabled, jb.Enabled)
 	}
 }
+
+func TestJobDuplicate(t *testing.T) {
+	e := newEnv(t)
+	c := withCookie(e.login())
+	val := "v"
+	v, err := e.svc.CreateVariable(t.Context(), user1, service.VariableInput{Name: "REGION", Kind: "plain", Value: &val})
+	if err != nil {
+		t.Fatal(err)
+	}
+	j, err := e.svc.CreateJob(t.Context(), user1, service.JobInput{Name: "backup", Schedule: "0 12 * * *", Timezone: "UTC",
+		Command: "pg_dump all", TimeoutSec: 60, Enabled: true, RetryMax: 2, RetryBackoffSec: 60,
+		Tags: []string{"db"}, VariableIDs: []int64{v.ID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body := e.do("GET", fmt.Sprintf("/jobs/%d", j.ID), nil, c).Body.String(); !strings.Contains(body, fmt.Sprintf(`href="/jobs/new?from=%d"`, j.ID)) {
+		t.Errorf("job page lacks the Duplicate link")
+	}
+	w := e.do("GET", fmt.Sprintf("/jobs/new?from=%d", j.ID), nil, c)
+	body := w.Body.String()
+	if w.Code != 200 {
+		t.Fatalf("duplicate form: %d", w.Code)
+	}
+	for _, want := range []string{`value="backup (copy)"`, "pg_dump all", `value="db"`, `name="retry_max" value="2"`,
+		`action="/jobs"`, fmt.Sprintf(`value="%d" type="checkbox" checked`, v.ID)} {
+		if !strings.Contains(body, want) {
+			t.Errorf("duplicate form lacks %q", want)
+		}
+	}
+	if strings.Contains(body, `name="enabled" value="1" type="checkbox" checked`) {
+		t.Errorf("the copy must start disabled")
+	}
+	for _, p := range []string{"abc", "999999"} {
+		if w := e.do("GET", "/jobs/new?from="+p, nil, c); w.Code != 404 {
+			t.Errorf("from=%s: %d", p, w.Code)
+		}
+	}
+}
