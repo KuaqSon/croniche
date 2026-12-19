@@ -106,7 +106,11 @@ func handle(srv context.Context, c net.Conn) {
 	go func() { io.Copy(io.Discard, c); cancel() }() // the client closing the connection stops the job
 
 	// no write deadline while the job runs: a slow client must not cost a healthy job
-	res, interrupted := execute(ctx, req, func(b []byte) error { return enc.Encode(message{Output: b}) }, bound)
+	run := execute
+	if req.HTTP != nil {
+		run = executeHTTP
+	}
+	res, interrupted := run(ctx, req, func(b []byte) error { return enc.Encode(message{Output: b}) }, bound)
 	if interrupted {
 		return // no result: the client sees the connection end
 	}

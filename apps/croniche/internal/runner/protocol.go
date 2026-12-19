@@ -10,6 +10,17 @@ type Request struct {
 	Workdir    string            `json:"workdir"`
 	Env        map[string]string `json:"env"`
 	TimeoutSec int               `json:"timeout_sec"`
+	HTTP       *HTTPSpec         `json:"http,omitempty"` // when set, Command is ignored
+}
+
+// HTTPSpec is a request sent instead of a shell command. ${NAME} in URL,
+// header values and Body is replaced from Request.Env.
+type HTTPSpec struct {
+	Method       string            `json:"method"`
+	URL          string            `json:"url"`
+	Headers      map[string]string `json:"headers,omitempty"`
+	Body         string            `json:"body,omitempty"`
+	ExpectStatus int               `json:"expect_status,omitempty"` // 0: any 2xx
 }
 
 type Result struct {
